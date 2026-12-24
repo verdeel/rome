@@ -147,12 +147,13 @@ class ROME:
         tool = param.get_int('TOOL', None, minval=0, maxval=self.tool_count+3)
         temp = param.get_int('TEMP', None, minval=-1, maxval=self.heater.max_temp)
         
+        self.respond("Load: " + str(tool))
+        
         # load tool
         if not self.load_tool(tool, temp, True):
 
-            # send notification
             self.gcode.run_script_from_command('_EXTRUDER_ERROR EXTRUDER=' + str(tool))
-
+            self.respond("#pause_rome activated, error drnhg load tl")
             self.pause_rome()
             return
         
@@ -166,15 +167,11 @@ class ROME:
         # set hotend temperature
         if temp > 0:
             self.extruder_set_temperature(temp, True)
-            
-            
-        
-        # unload tool
-        #self.Selected_Filament = tool
-        self.respond("Unload - selected filament: " + str(self.Selected_Filament))
+
+        #self.respond("Unload - selected filament: " + str(self.Selected_Filament))
         
         if self.toolhead_filament_sensor_triggered():
-            self.respond("Somethings in there...")
+            self.respond("Something is in there...")
             self.unload_tool(-1, False)
 
     def cmd_EJECT_TOOL(self, param):
@@ -188,8 +185,9 @@ class ROME:
 
     def cmd_CHANGE_TOOL(self, param):
         tool = param.get_int('TOOL', None, minval=0, maxval=self.tool_count+3)
-        self.respond("#cmd_CHANGE_TOOL")
+        #self.respond("#cmd_CHANGE_TOOL")
         if not self.change_tool(tool):
+            self.respond("#pause_rome activated")
             self.pause_rome()
 
     def cmd_ROME_END_PRINT(self, param):
@@ -197,14 +195,7 @@ class ROME:
         self.infinite_spool = False
         self.gcode.run_script_from_command("_END_PRINT_BEFORE_HEATERS_OFF")
         self.gcode.run_script_from_command("_END_PRINT_PARK")
-        
-        
-        #self.gcode.run_script_from_command('G92 E0')
-        #self.respond("Set Nozzle to " + str(self.heater.min_extrude_temp + 20))
-        #self.extruder_set_temperature(self.heater.min_extrude_temp + 20, True)
-        #self.gcode.run_script_from_command('G4 P8000') 
-        
-        #self.gcode.run_script_from_command("END_PRINT")
+
         if self.unload_filament_after_print == 1:
             if self.toolhead_filament_sensor_triggered():
                 self.unload_tool(-1, False)
@@ -213,18 +204,11 @@ class ROME:
             
         self.Homed = False
 
-        self.respond("start gradual bed cooling")    
+        #self.respond("start gradual bed cooling")    
         self.gcode.run_script_from_command("UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=1")    
-            
-    
-
-        
-
 
     def cmd_ROME_START_PRINT(self, param):
-     
-        self.respond("#################### cmd_ROME_START_PRINT START")
-    
+
         self.cmd_origin = "rome"
         self.mode = "native"
         self.infinite_spool = False
@@ -235,17 +219,7 @@ class ROME:
         for i in range(1, self.tool_count + 1):
             self.Filament_Cache.append(False)
 
-        self.wipe_tower_x = param.get_float('WIPE_TOWER_X', None, minval=0, maxval=999) 
-        self.wipe_tower_y = param.get_float('WIPE_TOWER_Y', None, minval=0, maxval=999)
-        self.wipe_tower_width = param.get_float('WIPE_TOWER_WIDTH', None, minval=0, maxval=999)
-        self.wipe_tower_rotation_angle = param.get_float('WIPE_TOWER_ROTATION_ANGLE', None, minval=-360, maxval=360)
-
-        X0 = param.get_float('X0', None, minval=0, maxval=999) 
-        X1 = param.get_float('X1', None, minval=0, maxval=999) 
-        Y0 = param.get_float('Y0', None, minval=0, maxval=999) 
-        Y1 = param.get_float('Y1', None, minval=0, maxval=999) 
-        firstTool = param.get_int('TOOL',minval=0,maxval =999)
-        
+     
         cooling_tube_retraction = param.get_float('COOLING_TUBE_RETRACTION', None, minval=0, maxval=999) 
         cooling_tube_length = param.get_float('COOLING_TUBE_LENGTH', None, minval=0, maxval=999) 
         parking_pos_retraction = param.get_float('PARKING_POS_RETRACTION', None, minval=0, maxval=999) 
@@ -255,28 +229,10 @@ class ROME:
             self.mode = "native"
         else:
             self.mode = "slicer"
-
-        tool = param.get_int('TOOL', None, minval=0, maxval=self.tool_count)
-        bed_temp = param.get_int('BED_TEMP', None, minval=-1, maxval=self.heater.max_temp)
-        extruder_temp = param.get_int('EXTRUDER_TEMP', None, minval=-1, maxval=self.heater.max_temp)
-        chamber_temp = param.get_int('CHAMBER_TEMP', None, minval=0, maxval=80)
-        
-        self.respond("BED TEMP TARGET: " + str(bed_temp))
-        self.respond("CHAMBER TEMP TARGET: " + str(chamber_temp))
-        
+       
         self.gcode.run_script_from_command("G28")
-        self.disable_toolhead_filament_sensor() 
-        self.respond("TOOLHEAD SENSOR DISABLED")
-        self.gcode.run_script_from_command("SET_GCODE_VARIABLE MACRO=RatOS VARIABLE=relative_extrusion VALUE=True")
-        self.gcode.run_script_from_command("SET_GCODE_VARIABLE MACRO=_START_PRINT_AFTER_HEATING_EXTRUDER VARIABLE=tool VALUE=" + str(tool + 1))
-        self.respond("START_PRINT")
-        self.gcode.run_script_from_command("START_PRINT BED_TEMP=" + str(bed_temp) + " EXTRUDER_TEMP=" + str(extruder_temp) + " CHAMBER_TEMP=" + str(chamber_temp) + " X0=" + str(X0) + " X1=" + str(X1) + " Y0=" + str(Y0) + " Y1=" + str(Y1) + " TOOL=" +str(firstTool))
 
-        self.gcode.run_script_from_command("M104 T0 S" + str(extruder_temp))
-        self.respond("#################### cmd_ROME_START_PRINT END")
-        
- 
-    ####################################################################################################        
+    ##########################################################################        
     ####################################################################################################
     def cmd_ROME_INSERT_GCODE(self, param):
         self.insert_gcode()
@@ -312,48 +268,39 @@ class ROME:
 
     def cmd_SET_INFINITE_SPOOL(self, param):
         self.infinite_spool = not self.infinite_spool
-        self.respond("Infinite Spool: " + str(self.infinite_spool))
+        #self.respond("Infinite Spool: " + str(self.infinite_spool))
 
     def cmd_UNLOAD_ALL(self):
         self.respond("cmd_UNLOAD_ALL")
-
         # check hotend temperature
         if not self.extruder_can_extrude():
             self.respond("Hotend too cold!")
-            self.respond("Heating up nozzle to " + str(self.heater.min_extrude_temp+10))
-            self.extruder_set_temperature(self.heater.min_extrude_temp, True)
-
-        # select filament
+            #self.respond("Heating up nozzle to " + str(self.heater.min_extrude_temp+10))
+            self.extruder_set_temperature(self.heater.min_extrude_temp+25, True)
+        
+        #self.respond("PRESELECT")
         self.select_tool(-1)
-           
-           
-           
-        # eject filament
-        #self.gcode.run_script_from_command('G92 E0')
-        #self.gcode.run_script_from_command('G0 E-' + str(150) + ' F' + str(self.filament_homing_speed_mms * 60))
-        #self.gcode.run_script_from_command('M400')
-       
-       
+
         if self.mode != "slicer":
-            self.respond("unload not slicer!")
+            #self.respond("unload all not slicer!")
             if not self.unload_filament_from_nozzle_to_parking_position():
-                self.respond("unload_filament_from_nozzle_to_parking_position false")
+                #self.respond("unload_filament_from_nozzle_to_parking_position false")
                 return False
         if not self.unload_filament_from_parking_position_to_toolhead_sensor():
-            self.respond("unload_filament_from_parking_position_to_toolhead_sensor false")
+            #self.respond("unload_filament_from_parking_position_to_toolhead_sensor false")
             return False
         if not self.unload_filament_from_toolhead_sensor(-1, -1):
-            self.respond("unload_filament_from_toolhead_sensor false")
+            #self.respond("unload_filament_from_toolhead_sensor false")
             return False
 
-        # test if filament has been unloaded behind the y-sensor
+        #test if filament has been unloaded behind the y-sensor
         
         if self.y_filament_sensor_triggered():
             self.respond("Unload not completed, doing manual!")
             self.select_tool(tool)
             
             self.respond("&&& unload_tool if")   
-            self.gcode.run_script_from_command("TEST3")
+            #self.gcode.run_script_from_command("TEST3")
             # exact positioning
             accuracy_in_mm = 1
             max_step_count = 99999
@@ -369,12 +316,8 @@ class ROME:
                 self.gcode.run_script_from_command('M400')
                 if not self.toolhead_filament_sensor_triggered():
                     break
-        
         # success
         return True
-        
-     
-     
 
     # -----------------------------------------------------------------------------------------------------------------------------
     # Home
@@ -384,36 +327,22 @@ class ROME:
     def home(self):
 
         # homing rome
-        self.respond("***** HOME")
-        self.gcode.run_script_from_command("TEST3") 
-        
         self.Homed = False
         self.Paused = False
-        
-        self.respond("***** HOME AAAA")
         
         # precheck
         if not self.can_home():
             self.respond("Can't Home...")
             return False
-            
-        self.respond("***** HOME BBBB")    
         
         # home extruder feeder
         if not self.home_extruder_feeder():
             self.respond("Couldn't Home")
             return False
             
-        self.respond("***** HOME CCCC")    
-            
         # success
         self.Homed = True
         self.Selected_Filament = -1
-        
-        self.gcode.run_script_from_command("TEST3") 
-        self.respond("**** Filament homed! "+ str(self.Selected_Filament))
-        
-        self.respond("***** HOME DDDD")
         
         return True
 
@@ -421,41 +350,36 @@ class ROME:
     def can_home(self):
     
         self.respond("***** CAN_HOME START")
-        self.gcode.run_script_from_command("TEST3") 
+ 
         
         # check hotend temperature
         if not self.extruder_can_extrude():
-            self.respond("Preheat Nozzle to " + str(self.heater.min_extrude_temp + 20))
-            self.extruder_set_temperature(self.heater.min_extrude_temp + 20, True)
-        else:
-            self.respond("Temperature OK")
-            
-        self.respond("***** CAN_HOME AAAA")
-        self.gcode.run_script_from_command("TEST3") 
+            self.respond("Preheat Nozzle to " + str(self.heater.min_extrude_temp + 30))
+            self.extruder_set_temperature(self.heater.min_extrude_temp + 30, True)
 
         # check extruder
         if self.toolhead_filament_sensor_triggered():
             
-            self.respond("***** CAN_HOME BBBB")
-            self.gcode.run_script_from_command("TEST3") 
-            self.respond("Triggered!")
+            #self.respond("***** CAN_HOME BBBB")
+            #self.gcode.run_script_from_command("TEST3") 
+            #self.respond("Triggered!")
 
             # unload filament from nozzle
             if self.toolhead_filament_sensor_triggered():
             
-                self.respond("***** CAN_HOME CCCC")
-                self.gcode.run_script_from_command("TEST3") 
-                self.respond("Triggered!")
+                #self.respond("***** CAN_HOME CCCC")
+                #self.gcode.run_script_from_command("TEST3") 
+                #self.respond("Triggered!")
             
                 if not self.unload_tool(-1, False):
                     self.respond("Can not unload from nozzle!")
-                    self.respond("Triggered!")
-                    self.respond("***** CAN_HOME DDDD")
-                    self.gcode.run_script_from_command("TEST3") 
+                    #self.respond("Triggered!")
+                    #self.respond("***** CAN_HOME DDDD")
+                    #self.gcode.run_script_from_command("TEST3") 
                
                     while self.toolhead_filament_sensor_triggered(): 
-                        self.respond("Triggered!")
-                        self.respond("***** CAN_HOME EEEE")
+                        #self.respond("Triggered!")
+                        #self.respond("***** CAN_HOME EEEE")
                         self.gcode.run_script_from_command('G92 E0')
                         self.gcode.run_script_from_command('G0 E-1 F600')
                         self.gcode.run_script_from_command('M400')                   
@@ -469,8 +393,8 @@ class ROME:
                 return False
         # success
         
-        self.gcode.run_script_from_command("TEST3")
-        self.respond("***** CAN_HOME END")
+        #self.gcode.run_script_from_command("TEST3")
+        #self.respond("***** CAN_HOME END")
               
         
         return True
@@ -504,7 +428,7 @@ class ROME:
         return True
 
     def home_extruder_filament(self, filament):
-         
+        self.respond("home_extruder_filament " + str(filament))
         # select tool
         self.select_tool(filament)
 
@@ -526,11 +450,12 @@ class ROME:
 
     def filament_insert(self, tool):
         if self.rome_setup == 0: 
+            self.respond("Filament inserted...")
             # check hotend temperature
             if not self.extruder_can_extrude():
-                self.respond("Hotend cold! simultaneous heat nozzle and move filament")
-                self.respond("Heating up nozzle to 220") #+ str(self.heater.min_extrude_temp+10))
-                self.extruder_set_temperature(220, True)
+                #self.respond("Hotend cold! simultaneous heat nozzle and move filament")
+                self.respond("Heating up nozzle to 225") #+ str(self.heater.min_extrude_temp+10))
+                self.extruder_set_temperature(225, True)
 
             # select filament
             self.select_tool(tool)
@@ -539,8 +464,25 @@ class ROME:
             self.gcode.run_script_from_command('G92 E0')
             self.gcode.run_script_from_command('G0 E50 F1000')
             self.gcode.run_script_from_command('G92 E0')
-            self.gcode.run_script_from_command('G0 E' + str(self.toolhead_sensor_to_bowden_parking_mm - 50) + ' F' + str(self.filament_homing_speed_mms * 60))
+            self.gcode.run_script_from_command('G0 E' + str((self.toolhead_sensor_to_bowden_parking_mm - 50)/6) + ' F' + str(self.filament_homing_speed_mms * 60))
+            self.gcode.run_script_from_command('G92 E0')
             self.gcode.run_script_from_command('M400')
+            self.gcode.run_script_from_command('G0 E' + str((self.toolhead_sensor_to_bowden_parking_mm - 50)/6) + ' F' + str(self.filament_homing_speed_mms * 60))
+            self.gcode.run_script_from_command('G92 E0')
+            self.gcode.run_script_from_command('M400')
+            self.gcode.run_script_from_command('G0 E' + str((self.toolhead_sensor_to_bowden_parking_mm - 50)/6) + ' F' + str(self.filament_homing_speed_mms * 60))
+            self.gcode.run_script_from_command('G92 E0')
+            self.gcode.run_script_from_command('M400')
+            self.gcode.run_script_from_command('G0 E' + str((self.toolhead_sensor_to_bowden_parking_mm - 50)/6) + ' F' + str(self.filament_homing_speed_mms * 60))
+            self.gcode.run_script_from_command('G92 E0')
+            self.gcode.run_script_from_command('M400')
+            self.gcode.run_script_from_command('G0 E' + str((self.toolhead_sensor_to_bowden_parking_mm - 50)/6) + ' F' + str(self.filament_homing_speed_mms * 60))
+            self.gcode.run_script_from_command('G92 E0')
+            self.gcode.run_script_from_command('M400')
+            self.gcode.run_script_from_command('G0 E' + str((self.toolhead_sensor_to_bowden_parking_mm - 50)/6) + ' F' + str(self.filament_homing_speed_mms * 60))
+            self.gcode.run_script_from_command('G92 E0')
+            self.gcode.run_script_from_command('M400')
+
 
             # load filament to nozzle
             if self.runout_detected == True:
@@ -558,21 +500,57 @@ class ROME:
         return False
 
     def eject_filament(self, tool):
-        logging.info("eject filament " + str(tool))
-        self.respond("Eject filament " + str(tool))
+        #logging.info("eject filament " + str(tool))
+        self.respond("Ejecting filament " + str(tool))
+        #temptarget = self.extruder.target
+        #self.respond(temptarget)
+        
+        
 
         # check hotend temperature
         if not self.extruder_can_extrude():
             self.respond("Hotend too cold!")
-            self.respond("Heating up nozzle to 220") #str(self.heater.min_extrude_temp+10))
-            self.extruder_set_temperature(220, True)
-
-        # select filament
+            self.respond("Heating up nozzle to 225") #str(self.heater.min_extrude_temp+10))
+            self.extruder_set_temperature(225, True)
+        
+        self.respond("Selecting Tool")
         self.select_tool(tool)
+        
+        #temptarget = printer[printer.toolhead.extruder].target
+        #self.respond(temptarget)
 
         # eject filament
         self.gcode.run_script_from_command('G92 E0')
-        self.gcode.run_script_from_command('G0 E-' + str(self.toolhead_sensor_to_bowden_parking_mm + 250) + ' F' + str(self.filament_homing_speed_mms * 60))
+        self.gcode.run_script_from_command('G0 E-' + str((self.toolhead_sensor_to_bowden_parking_mm + 250)/10) + ' F' + str(self.filament_homing_speed_mms * 60))
+        self.gcode.run_script_from_command('G92 E0')
+        self.gcode.run_script_from_command('M400')
+        self.gcode.run_script_from_command('G0 E-' + str((self.toolhead_sensor_to_bowden_parking_mm + 250)/10) + ' F' + str(self.filament_homing_speed_mms * 60))
+        self.gcode.run_script_from_command('G92 E0')
+        self.gcode.run_script_from_command('G92 E0')
+        self.gcode.run_script_from_command('M400')
+        self.gcode.run_script_from_command('G0 E-' + str((self.toolhead_sensor_to_bowden_parking_mm + 250)/10) + ' F' + str(self.filament_homing_speed_mms * 60))
+        self.gcode.run_script_from_command('G92 E0')
+        self.gcode.run_script_from_command('M400')
+        self.gcode.run_script_from_command('G0 E-' + str((self.toolhead_sensor_to_bowden_parking_mm + 250)/10) + ' F' + str(self.filament_homing_speed_mms * 60))
+        self.gcode.run_script_from_command('G92 E0')
+        self.gcode.run_script_from_command('M400')
+        self.gcode.run_script_from_command('G0 E-' + str((self.toolhead_sensor_to_bowden_parking_mm + 250)/10) + ' F' + str(self.filament_homing_speed_mms * 60))
+        self.gcode.run_script_from_command('G92 E0')
+        self.gcode.run_script_from_command('M400')
+        self.gcode.run_script_from_command('G0 E-' + str((self.toolhead_sensor_to_bowden_parking_mm + 250)/10) + ' F' + str(self.filament_homing_speed_mms * 60))
+        self.gcode.run_script_from_command('G92 E0')
+        self.gcode.run_script_from_command('M400')
+        self.gcode.run_script_from_command('G0 E-' + str((self.toolhead_sensor_to_bowden_parking_mm + 250)/10) + ' F' + str(self.filament_homing_speed_mms * 60))
+        self.gcode.run_script_from_command('G92 E0')
+        self.gcode.run_script_from_command('M400')
+        self.gcode.run_script_from_command('G0 E-' + str((self.toolhead_sensor_to_bowden_parking_mm + 250)/10) + ' F' + str(self.filament_homing_speed_mms * 60))
+        self.gcode.run_script_from_command('G92 E0')
+        self.gcode.run_script_from_command('M400')
+        self.gcode.run_script_from_command('G0 E-' + str((self.toolhead_sensor_to_bowden_parking_mm + 250)/10) + ' F' + str(self.filament_homing_speed_mms * 60))
+        self.gcode.run_script_from_command('G92 E0')
+        self.gcode.run_script_from_command('M400')
+        self.gcode.run_script_from_command('G92 E0')
+        self.gcode.run_script_from_command('G0 E-' + str((self.toolhead_sensor_to_bowden_parking_mm + 250)/10) + ' F' + str(self.filament_homing_speed_mms * 60))
         self.gcode.run_script_from_command('M400')
         
         # success
@@ -587,7 +565,7 @@ class ROME:
             self.runout_detected = True
 
             if not self.unload_tool(-1, False):
-                self.respond("Could not unload tool!")
+                self.respond("Could not unload tool! (1)")
                 return False
 
             self.eject_filament(tool)
@@ -609,6 +587,8 @@ class ROME:
                 return False
 
             return True
+            
+        self.respond("<<< Runout detected filament " + str(tool))    
         return False
 
     # -----------------------------------------------------------------------------------------------------------------------------
@@ -627,105 +607,111 @@ class ROME:
     wipe_tower_rotation_angle = 0
 
     def change_tool(self, tool):
-        #self.respond("&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&& change_tool !!! " + str(tool + 1))
+        self.respond("&&&&&&& change_tool : " + str(tool + 1))
         #self.respond("changes !!! " + str(self.Filament_Changes))
         
         self.cmd_origin = "rome"
-        
 
         # change tool
-        if self.Filament_Changes > 0:
-            #self.respond("changes>0")
-            self.before_change()
-            if not self.load_tool(tool + 1, -1, self.use_filament_caching):
+        self.before_change()
+        
+        self.respond("PRE LOAD_TOOL")
+        #self.respond('mode: ' + self.cmd_origin)
+        
+        if not self.load_tool(tool + 1, -1, self.use_filament_caching):
+            # send notification
+            self.gcode.run_script_from_command('_EXTRUDER_ERROR EXTRUDER=' + str(tool))
+            return False
+     
+        self.after_change()
 
-                # send notification
-                self.gcode.run_script_from_command('_EXTRUDER_ERROR EXTRUDER=' + str(tool))
-
-                return False
-            self.after_change()
-        #else:
-            #self.respond("changes>0 else ")    
-            # self.load_tool(tool + 1, -1, self.use_filament_caching)
-            
         self.Filament_Changes = self.Filament_Changes + 1
-        #self.respond("&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&Change_tool done:!!!! " + str(tool + 1))
+        self.respond("&&&&&&& Change_tool done: " + str(tool + 1))
         # success
         return True
 
     def load_tool(self, tool, temp, cache):
-        self.respond("#### load_tool tool: " + str(tool))
-        self.respond("#### load_tool temp:  " + str(temp))
-        
-        #self.gcode.run_script_from_command("TEST3")  
-        
-        #self.respond("Load_tool: " + str(tool))
-        
+        self.respond("LOAD_TOOL (S): " + str(tool))
+        #self.respond('mode: ' + self.cmd_origin)    
+        #self.respond("Temperature: " + str(temp))
+   
         # send notification
         self.gcode.run_script_from_command('_SELECT_EXTRUDER EXTRUDER=' + str(tool))
-        
-        #self.respond("load_toolpost1")    
-        #self.gcode.run_script_from_command("TEST3")    
 
         # set hotend temperature
         if temp > 0:
             self.set_hotend_temperature(temp)
-        else:
-            self.respond("Temp not set, keep current")
-            #self.extruder_set_temperature(self.heater.min_extrude_temp + 20, True)
-
-        #self.respond("load_toolpre2")    
-        #self.gcode.run_script_from_command("TEST3") 
 
         # home if not homed yet
         if not self.Homed:
             if not self.home():
                 return False
-                
-        self.respond(">>>>><<<<>>>> LOAD_TOOL 2")    
-        self.gcode.run_script_from_command("TEST3")          
 
         # set temp if configured and wait for it
-        if temp > 0:
-            #self.respond("Waiting for heater...")
-            self.extruder_set_temperature(temp, True)
-            
-        #self.respond("Temp target !!! " + str(self.Filament_Changes))
-        
-        self.respond("%%%%%% LOAD_TOOL 3") 
-        self.gcode.run_script_from_command("TEST3")         
+        #if temp > 0:
+        #    self.extruder_set_temperature(temp - 10, True)
+      
         # check hotend temperature
         if not self.extruder_can_extrude():
-            self.respond("Hotend too cold!")
-            self.respond("Heat up nozzle to " + str(self.heater.min_extrude_temp + 15))
-            self.extruder_set_temperature(self.heater.min_extrude_temp + 15, True)
+            #self.respond("Hotend too cold!")
+            #self.respond("Heat up nozzle to " + str(self.heater.min_extrude_temp + 15))
+            self.extruder_set_temperature(self.heater.min_extrude_temp + 25, True)
             
         # enable filament sensor
         self.enable_toolhead_filament_sensor()
-        self.respond("%%%%%% LOAD_TOOL 4")   
-        self.gcode.run_script_from_command("TEST3")  
         # load filament
         if self.toolhead_filament_sensor_triggered():
             if not self.unload_tool(tool, cache):
-                self.respond("Could not unload tool!")
-                return False
+                self.respond("Could not unload tool! (2) .. trying again")    
+                
+                # eject filament
+                self.gcode.run_script_from_command('G92 E0')
+                self.gcode.run_script_from_command('G0 E-75 F3600')
+                self.gcode.run_script_from_command('G0 E75 F3600')
+                self.gcode.run_script_from_command('G0 E-75 F3600')
+                self.gcode.run_script_from_command('M400')
+                
+                if self.toolhead_filament_sensor_triggered():
+                     # eject filament
+                    self.gcode.run_script_from_command('G92 E0')
+                    self.gcode.run_script_from_command('G0 E-75 F3600')
+                    self.gcode.run_script_from_command('G0 E75 F3600')
+                    self.gcode.run_script_from_command('G0 E-75 F3600')
+                    self.gcode.run_script_from_command('M400')
+                
+                    if self.toolhead_filament_sensor_triggered():
+                        #self.respond("Could not unload tool! (2A)")
+                        if self.toolhead_filament_sensor_triggered():
+                            # eject filament
+                            self.gcode.run_script_from_command('G92 E0')
+                            self.gcode.run_script_from_command('G0 E-75 F3600')
+                            self.gcode.run_script_from_command('G0 E75 F3600')
+                            self.gcode.run_script_from_command('G0 E-75 F3600')
+                            self.gcode.run_script_from_command('M400')
+                
+                            if self.toolhead_filament_sensor_triggered():
+                                self.respond("Could not unload tool! (2B)")
+                                
+                                self.respond("NEED TO UNLOAD CURRENT AND LOAD_TOOL (S): " + str(tool))
+                                return False
+                    
+            #else:
+            #    self.respond("Unload Successfull")
         else:
             if self.cmd_origin == "rome":
                 #self.respond("Possible sensor failure!")
                 self.respond("Filament sensor should be triggered but it isnt!")
                 return False
                 
-        self.respond("%%%%%% LOAD_TOOL5")    
-        self.gcode.run_script_from_command("TEST3")          
+        #self.extruder_set_temperature(temp, True)
                 
-        #self.respond(" during load pre select tool")
-
+        #self.respond("SELECT_TOOL: " + str(tool))
+        #self.respond('mode: ' + self.cmd_origin)         
         self.select_tool(tool)
         
         if tool > self.tool_count:
             #load manual filament    
-            self.respond("Load filament: " + str(tool))
-            
+           
             self.gcode.run_script_from_command('M117 LOAD FILAMENT' + str(self.Selected_Filament))
             
             # exact positioning
@@ -739,9 +725,11 @@ class ROME:
                 self.gcode.run_script_from_command('M400')
                 if self.toolhead_filament_sensor_triggered():
                     self.gcode.run_script_from_command('G92 E0')
+                    self.gcode.run_script_from_command('G4 P3000')
+                    
                     self.gcode.run_script_from_command('G0 E' + str(5) + ' F' + str(1 * 60))
-                    self.gcode.run_script_from_command('G0 E' + str(45) + ' F' + str(5 * 60))
-                    self.gcode.run_script_from_command('G0 E' + str(50) + ' F' + str(2 * 60))
+                    self.gcode.run_script_from_command('G0 E' + str(38) + ' F' + str(5 * 60))
+                    self.gcode.run_script_from_command('G0 E' + str(10) + ' F' + str(2 * 60))
                     self.gcode.run_script_from_command('M400')
                     break
 
@@ -750,15 +738,21 @@ class ROME:
                 return False
             
         else:
-        
+            self.respond("...LOAD FILAMENT AUTOMATIC...")
+            #self.respond('mode: ' + self.cmd_origin) 
             #load automatic filament
             if not self.load_filament_from_reverse_bowden_to_toolhead_sensor():
-                self.respond("Could not load tool to sensor!")
+                #self.respond("Could not load tool to sensor! (still need to move to parking and nozzle)")
+                
+                self.respond("STILL NEED TO LOAD_TOOL: " + str(tool))
+                
                 self.gcode.run_script_from_command('M117')
                 return False
             if not self.load_filament_from_toolhead_sensor_to_parking_position():
-                self.gcode.run_script_from_command('M117')
-                return False
+                if not self.load_filament_from_toolhead_sensor_to_parking_position():
+                    self.respond("Could not load into parking position, tried twice, pausing...!")
+                    self.gcode.run_script_from_command('M117')
+                    return False
             if self.mode != "slicer" or self.Filament_Changes == 0:
                 if not self.load_filament_from_parking_position_to_nozzle():
                     self.respond("Could not load into nozzle!")
@@ -777,21 +771,17 @@ class ROME:
         return True
 
     def unload_tool(self, new_filament, cache):
-        self.respond("&&& UNLOAD_TOOL AAAA") 
-        
-        #self.respond("Selected_Filament: " + str(self.Selected_Filament))
-        #self.respond("new_filament: " + str(new_filament))
-        #self.respond("tool_count: " + str(self.tool_count))
-        self.gcode.run_script_from_command("TEST3")
-        
-        
+       
+        self.respond("UNLOAD_TOOL (new fil): " + str(new_filament))
+        #self.respond('mode: ' + self.cmd_origin)    
+         
         if self.Selected_Filament == -1:
-            self.respond("&&& UNLOAD_TOOL IF 1") 
+            #self.respond("PRE UNLOAD_ALL") 
             self.cmd_UNLOAD_ALL()
         
         elif self.Selected_Filament > self.tool_count:
-            self.respond("&&& UNLOAD_TOOL ELIF") 
-            self.gcode.run_script_from_command("TEST3")
+            #self.respond("UNLOAD_TOOL ELIF") 
+            #self.gcode.run_script_from_command("TEST3")
             # exact positioning
             accuracy_in_mm = 1
             max_step_count = 99999
@@ -801,7 +791,7 @@ class ROME:
             self.gcode.run_script_from_command('G0 E-' + str(75) + ' F' + str(5 * 60))
             self.gcode.run_script_from_command('M400')
             
-            self.gcode.run_script_from_command('M117 UNLOAD FILAMENT')
+            #self.gcode.run_script_from_command('M117 UNLOAD FILAMENT')
             
             for n in range(max_step_count):
                 self.gcode.run_script_from_command('G92 E0')
@@ -811,17 +801,15 @@ class ROME:
                     break
              
             # unload manual filament
-
             # for loop with break when toolhead sensor no longer detects
              
         else:
             # unload tool AUTO
-            self.respond("&&& UNLOAD_TOOL ELSE") 
-               
-            self.gcode.run_script_from_command("TEST3")
+            #self.respond("UNLOAD_TOOL ELSE (new fil): " + str(new_filament))
+            #self.respond('mode: ' + self.cmd_origin)    
             
             if self.mode != "slicer":
-                self.respond("unload not slicer!")
+                self.respond("unload tool not slicer!")
                 if not self.unload_filament_from_nozzle_to_parking_position():
                     self.respond("unload_filament_from_nozzle_to_parking_position false")
                     return False
@@ -832,27 +820,25 @@ class ROME:
                 self.respond("unload_filament_from_toolhead_sensor false")
                 return False
 
-        self.respond("&&& UNLOAD_TOOL BBBB") 
+        #self.respond("&&& UNLOAD_TOOL BBBB") 
         self.gcode.run_script_from_command('G92 E0')
 
         # test if filament has been unloaded behind the y-sensor
         if not cache:
             if self.y_filament_sensor_triggered():
                 self.respond("Unload not completed!")
+                
+                
                 return False
 
-        self.respond("&&& UNLOAD_TOOL CCCC") 
+        #self.respond("&&& UNLOAD_TOOL CCCC") 
         # success
         
-        self.respond("&&& unload_tool2")   
-        self.gcode.run_script_from_command("TEST3")
-        
         self.gcode.run_script_from_command('M117')
-        self.respond("### Unload completed")
         return True
 
     def before_change(self):
-        self.respond("before change")
+        #self.respond("^^^ before change")
         if self.mode == "native":
             self.before_change_rome_native()
         elif self.mode == "slicer":
@@ -869,14 +855,19 @@ class ROME:
     # -----------------------------------------------------------------------------------------------------------------------------
 
     def before_change_rome_native(self):
+        #self.respond("before_change_rome_native")
         self.gcode.run_script_from_command('SAVE_GCODE_STATE NAME=PAUSE_state')
         self.exchange_old_position = self.toolhead.get_position()
 
         x_offset = abs(self.exchange_old_position[0] - self.wipe_tower_x)
         if x_offset < 10:
             self.ooze_move_x = self.wipe_tower_x + self.wipe_tower_width
+            if self.ooze_move_x < 0:
+                self.ooze_move_x = self.exchange_old_position[0] - self.wipe_tower_width
         else:
             self.ooze_move_x = self.exchange_old_position[0] - self.wipe_tower_width
+            if self.ooze_move_x < 0:
+                self.ooze_move_x = self.wipe_tower_x + self.wipe_tower_width
 
         self.gcode.run_script_from_command('M204 S' + str(self.wipe_tower_acceleration))
         self.gcode.run_script_from_command('G92 E0')
@@ -888,7 +879,7 @@ class ROME:
     # -----------------------------------------------------------------------------------------------------------------------------
 
     def before_change_rome_slicer(self):
-        self.respond("before_change_rome_slicer")
+        #self.respond("before_change_rome_slicer")
         self.gcode.run_script_from_command('SAVE_GCODE_STATE NAME=PAUSE_state')
         self.exchange_old_position = self.toolhead.get_position()
         self.gcode.run_script_from_command('M204 S' + str(self.wipe_tower_acceleration))
@@ -903,14 +894,14 @@ class ROME:
             self.respond("*** Unselecting tools")
         elif tool == -1:
             self.respond("*** Selecting all tools")
-        else:
-            self.respond("*** Selecting tool " + str(tool))
+        #else:
+        #    self.respond("*** Selecting tool " + str(tool))
             
         self.unselect_tool()
         self.select_tool_extruder_feeder(tool)
         
         self.Selected_Filament = tool
-        self.respond("Filament: " + str(self.Selected_Filament))
+        #self.respond("Filament: " + str(self.Selected_Filament))
 
     def select_tool_extruder_feeder(self, tool):
         if tool != 0:
@@ -924,7 +915,7 @@ class ROME:
 
     def unselect_tool_extruder_feeder(self):
         self.Selected_Filament = -1
-        self.respond("Unselect extr. feeder - filament: " + str(self.Selected_Filament))
+        #self.respond("Unselect extr. feeder - filament: " + str(self.Selected_Filament))
         for i in range(1, self.tool_count + 1):
             self.gcode.run_script_from_command('SYNC_EXTRUDER_MOTION EXTRUDER=rome_extruder_' + str(i) + ' MOTION_QUEUE=')
 
@@ -951,31 +942,41 @@ class ROME:
                     if blocked_filament >= 0:
                         self.respond("Filament " + str(demanded_filament) + " is blocked by filament " + str(blocked_filament))
                         if not self.unload_filament_from_caching_position_to_reverse_bowden(blocked_filament):
+                            self.respond("#pause_rome activated, load fil from rv bow 2 ths")
                             self.pause_rome()
                         else:
                             self.select_tool(demanded_filament)
 
         # initial move
         self.gcode.run_script_from_command('G92 E0')
-        self.gcode.run_script_from_command('G0 E' + str(load_distance) + ' F' + str(self.filament_homing_speed_mms * 60))
+        self.gcode.run_script_from_command('G0 E' + str(load_distance/6) + ' F' + str(self.filament_homing_speed_mms * 60))
+        self.gcode.run_script_from_command('G0 E' + str(load_distance/6) + ' F' + str(self.filament_homing_speed_mms * 60))
+        self.gcode.run_script_from_command('G0 E' + str(load_distance/6) + ' F' + str(self.filament_homing_speed_mms * 60))
+        self.gcode.run_script_from_command('G0 E' + str(load_distance/6) + ' F' + str(self.filament_homing_speed_mms * 60))
+        self.gcode.run_script_from_command('G0 E' + str(load_distance/6) + ' F' + str(self.filament_homing_speed_mms * 60))
+        self.gcode.run_script_from_command('G0 E' + str(load_distance/6) + ' F' + str(self.filament_homing_speed_mms * 60))
+        
         self.gcode.run_script_from_command('M400')
 
         # try to find the sensor
-        self.respond("try to find the sensor...")
-        step_distance = 20
-        max_step_count = 50
+        #self.respond("Try to find the sensor...")
+        step_distance = 10
+        max_step_count = 250
         if not self.toolhead_filament_sensor_triggered():
             for i in range(max_step_count):
                 self.gcode.run_script_from_command('G92 E0')
                 self.gcode.run_script_from_command('G0 E' + str(step_distance) + ' F' + str(self.filament_homing_speed_mms * 60))
                 self.gcode.run_script_from_command('M400')
                 if self.toolhead_filament_sensor_triggered():
+                    self.gcode.run_script_from_command('G0 E1 F' + str(self.filament_homing_speed_mms * 60))
                     break
 
         # check if sensor was found
-        self.respond("check if sensor was found...")
+        #self.respond("Check if sensor was found...")
         if not self.toolhead_filament_sensor_triggered():
             self.respond("Could not find filament sensor!")
+            
+
             return False
 
         # exact positioning
@@ -988,11 +989,15 @@ class ROME:
         return True
 
     def load_filament_from_toolhead_sensor_to_parking_position(self):
-        #self.respond("load_filament_from_toolhead_sensor_to_parking_position")
-
+        self.respond("load_filament_from_toolhead_sensor_to_parking_position")
         # move filament to parking position
         self.gcode.run_script_from_command('G92 E0')
+        self.respond("MOVING : move filament to parking position ")
+        #self.respond("### " + str(self.toolhead_sensor_to_extruder_gear_mm + self.extruder_gear_to_parking_position_mm))
+        #self.respond("### " + str(self.toolhead_sensor_to_extruder_gear_mm))
+        #self.respond("### " + str(self.extruder_gear_to_parking_position_mm))
         self.gcode.run_script_from_command('G0 E' + str(self.toolhead_sensor_to_extruder_gear_mm + self.extruder_gear_to_parking_position_mm) + ' F' + str(self.filament_parking_speed_mms * 60))
+
         self.gcode.run_script_from_command('M400')
 
         # extruder push and pull test
@@ -1009,21 +1014,30 @@ class ROME:
             self.gcode.run_script_from_command('M400')
 
         # success
+        #self.respond("$$$$$$$$$$$$$$$$$  END TRUE load_filament_from_toolhead_sensor_to_parking_position")
         return True
 
     def load_filament_from_parking_position_to_nozzle(self):
-        #self.respond("load_filament_from_parking_position_to_nozzle")
+        self.respond("&&&& LOAD_filament_from_parking_position_TO_NOZZLE")
+        #self.respond("self.cmd_origin: " + self.cmd_origin)
+        #self.respond("self.cmd_origin: " + self.cmd_origin)
 
         # load filament into nozzle
         self.gcode.run_script_from_command('G92 E0')
-        if self.cmd_origin != "rome" or self.exchange_old_position == None or self.use_ooze_ex == 0 or self.Filament_Changes == 0:
+        
+        if self.cmd_origin != "rome" or self.exchange_old_position == None or self.use_ooze_ex == 0:
+            self.respond("### ### LOAD_filament_from_parking_position_to_nozzle IF NO OOZE_EX")
+            #self.respond("### ### " + str(self.parking_position_to_nozzle_mm))
             self.gcode.run_script_from_command('G0 E' + str(self.parking_position_to_nozzle_mm) + ' F' + str(self.nozzle_loading_speed_mms * 60))
         else:
-            self.gcode.run_script_from_command('G0 E' + str(self.parking_position_to_nozzle_mm / 2) + ' X' + str(self.ooze_move_x) + ' F' + str(self.nozzle_loading_speed_mms * 60))
-            self.gcode.run_script_from_command('G0 E' + str(self.parking_position_to_nozzle_mm / 2) + ' X' + str(self.exchange_old_position[0]) + ' F' + str(self.nozzle_loading_speed_mms * 60))
-        self.gcode.run_script_from_command('G4 P1000')
-        self.gcode.run_script_from_command('G92 E0')
-        self.gcode.run_script_from_command('M400')
+            self.respond("*** ### *** ### LOAD_filament_from_parking_position_to_nozzle ELSE WITH OOZE_EX #*#*")
+            self.gcode.run_script_from_command('G0 E' + str(self.parking_position_to_nozzle_mm / 2) + ' X' + str(self.ooze_move_x) + ' F' + str((self.nozzle_loading_speed_mms + 15) * 60))
+            self.gcode.run_script_from_command('G0 E' + str(self.parking_position_to_nozzle_mm / 2) + ' X' + str(self.exchange_old_position[0]) + ' F' + str((self.nozzle_loading_speed_mms + 15) * 60))
+        
+        # self.gcode.run_script_from_command('G4 P1000')
+
+        self.gcode.run_script_from_command('M400') 
+        self.gcode.run_script_from_command('G92 E0') # this was before m400, with pause in front
 
         # success
         return True
@@ -1033,44 +1047,52 @@ class ROME:
     # -----------------------------------------------------------------------------------------------------------------------------
 
     def unload_filament_from_nozzle_to_parking_position(self):
-        #self.respond("unload_filament_from_nozzle_to_parking_position")
+        self.respond("unload_filament_from_nozzle_to_parking_position")
 
         # unload filament to parking position
         if self.cmd_origin != "rome" or self.exchange_old_position == None or self.use_ooze_ex == 0:
+            
+            #self.respond("---UNLOAD_filament_from_nozzle_to_parking_position IF no ooze_ex")
             self.gcode.run_script_from_command('_UNLOAD_FROM_NOZZLE_TO_PARKING_POSITION PAUSE=3000')
         else:
-        
+            #self.respond("---UNLOAD_filament_from_nozzle_to_parking_position ELSE with ooze_ex")
+            
+            #self.extruder_set_temperature(temp - 5 , True)
+            
+            
             if self.ooze_move_x < 0:
                 #self.respond("x<0, correct to X=0")
                 self.ooze_move_x = 0
 
             self.gcode.run_script_from_command('_UNLOAD_FROM_NOZZLE_TO_PARKING_POSITION PAUSE=1')
-            self.gcode.run_script_from_command('G0 X' + str(self.ooze_move_x) + ' F600')
+            self.gcode.run_script_from_command('G0 X' + str(self.ooze_move_x) + ' F1000')
         # success
+        
+        #self.respond("eof")
         return True
 
     def unload_filament_from_parking_position_to_toolhead_sensor(self):
-        #self.respond("unload_filament_from_parking_position_to_toolhead_sensor")
-                                
-                                
-                                
-                                
+        self.respond("unload_filament_from_parking_position_to_toolhead_sensor")
+
         # unload filament to toolhead sensor
         self.gcode.run_script_from_command('G92 E0')
         self.gcode.run_script_from_command('M400')
+        
         if self.cmd_origin != "rome" or self.exchange_old_position == None or self.use_ooze_ex == 0:
+            #self.respond("---unload_filament_from_parking_position_to_toolhead_sensor IF")
             self.gcode.run_script_from_command('G0 E-' + str(self.extruder_gear_to_parking_position_mm + self.toolhead_sensor_to_extruder_gear_mm) + ' F' + str(self.filament_parking_speed_mms * 60))
+        
         else:
+            #self.respond("---unload_filament_from_parking_position_to_toolhead_sensor ELSE")
             self.gcode.run_script_from_command('G0 E-' + str(self.extruder_gear_to_parking_position_mm + self.toolhead_sensor_to_extruder_gear_mm) + ' X' + str(self.exchange_old_position[0]) + ' F' + str(self.filament_parking_speed_mms * 60))
-            # self.gcode.run_script_from_command('G0 E-' + str(self.extruder_gear_to_parking_position_mm) + ' X' + str(self.exchange_old_position[0]) + ' F' + str(self.filament_parking_speed_mms * 60))
-            # self.gcode.run_script_from_command('G0 E-' + str(self.toolhead_sensor_to_extruder_gear_mm) + ' F' + str(self.filament_parking_speed_mms * 60))
+          
         self.gcode.run_script_from_command('M400')
 
         # success
         return True
 
     def unload_filament_from_toolhead_sensor(self, new_filament, cache):
-        #self.respond("unload_filament_from_toolhead_sensor")
+        self.respond("unload_filament_from_toolhead_sensor")
         self.respond("New_filament : " + str(new_filament))
 
         # set unload distance
@@ -1080,12 +1102,7 @@ class ROME:
 
         # filament caching
         is_cached = False
-        if cache == True and self.tool_count > 2 and new_filament >= 0:
-            if not self.is_in_same_filament_group(new_filament, self.Selected_Filament):
-                self.respond("filament is not in same filament group, caching filament " + str(self.Selected_Filament))
-                self.cache_filament(self.Selected_Filament)
-                unload_distance = self.toolhead_sensor_to_bowden_cache_mm
-                is_cached = True
+        is_cached = False
 
         # eject filament
         self.gcode.run_script_from_command('G92 E0')
@@ -1110,7 +1127,7 @@ class ROME:
         return True
 
     def unload_filament_from_caching_position_to_reverse_bowden(self, filament):
-        #self.respond("unload_filament_from_caching_position_to_reverse_bowden")
+        self.respond("unload_filament_from_caching_position_to_reverse_bowden")
         
         # select filament
         self.select_tool(filament)
@@ -1399,7 +1416,7 @@ class ROME:
         return driver_config.get_status()
 
     def set_hotend_temperature(self, temp):
-        self.respond("====" + str(temp))
+        #self.respond("====" + str(temp))
         # set hotend temperature
         if temp < self.heater.min_temp:
             self.respond("Selected temperature " + str(temp) + " too low, must be above " + str(self.heater.min_temp))
@@ -1412,7 +1429,7 @@ class ROME:
             return False
 
         # start heating
-        self.respond("==== Heat up nozzle to " + str(temp))
+        #self.respond("==== Heat up nozzle to " + str(temp))
         self.extruder_set_temperature(temp, False)
 
         # success
