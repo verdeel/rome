@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # Prevent running as root.
 if [ ${UID} == 0 ]; then
     echo -e "DO NOT RUN THIS SCRIPT AS 'root' !"
@@ -15,6 +16,7 @@ SRCDIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )"/ && pwd )"
 KLIPPER_CONFIG_DIR=""
 KLIPPER_CONFIG_MMU_DIR=""
 KLIPPER_CONFIG_FEEDER_DIR=""
+PRE_GIT_BACKUP_DIR=""
 ROME_DIR=""
 ROME_BASE_DIR=""
 ROME_MMU_DIR=""
@@ -26,12 +28,21 @@ KLIPPY_EXTRAS="${HOME}/klipper/klippy/extras"
 RATOS_V1_CONFIG_DIR="${HOME}/klipper_config"
 RATOS_V2_CONFIG_DIR="${HOME}/printer_data/config"
 
+PRINTER_CUSTOM_FILES=(
+    "customconfig.cfg"
+    "custommacros.cfg"
+    "customutils.cfg"
+    "custombeacon.cfg"
+    "buttons.cfg"
+    "rome.cfg"
+)
+
 function get_ratos_version {
-    if [ -d "${RATOS_V1_CONFIG_DIR}" ]; then
-        echo -e "RatOS Version 1.x"
-        KLIPPER_CONFIG_DIR="${RATOS_V1_CONFIG_DIR}"
-    else
-        if [ -d "${RATOS_V2_CONFIG_DIR}" ]; then
+    if [ -z "${KLIPPER_CONFIG_DIR}" ]; then
+        if [ -d "${RATOS_V1_CONFIG_DIR}" ]; then
+            echo -e "RatOS Version 1.x"
+            KLIPPER_CONFIG_DIR="${RATOS_V1_CONFIG_DIR}"
+        elif [ -d "${RATOS_V2_CONFIG_DIR}" ]; then
             echo -e "RatOS Version 2.x"
             KLIPPER_CONFIG_DIR="${RATOS_V2_CONFIG_DIR}"
         else
@@ -41,6 +52,7 @@ function get_ratos_version {
     fi
     KLIPPER_CONFIG_MMU_DIR="${KLIPPER_CONFIG_DIR}/mmu"
     KLIPPER_CONFIG_FEEDER_DIR="${KLIPPER_CONFIG_DIR}/feeder"
+    PRE_GIT_BACKUP_DIR="${KLIPPER_CONFIG_DIR}/pre_git_backup"
     ROME_DIR="${KLIPPER_CONFIG_DIR}/rome"
     ROME_BASE_DIR="${KLIPPER_CONFIG_DIR}/rome/base"
     ROME_MMU_DIR="${KLIPPER_CONFIG_DIR}/rome/mmu"
@@ -65,9 +77,41 @@ function start_klipper {
     sudo systemctl restart klipper
 }
 
+function backup_file_once {
+    local target_path="$1"
+    local backup_rel="$2"
+    local backup_path="${PRE_GIT_BACKUP_DIR}/${backup_rel}"
+
+    # Back up any existing local non-symlink file once before replacing it with a symlink.
+    if [ -f "${target_path}" ] && [ ! -L "${target_path}" ]; then
+        mkdir -p "$(dirname "${backup_path}")"
+        if [ ! -e "${backup_path}" ]; then
+            echo "Backing up ${target_path} -> ${backup_path}..."
+            cp -p "${target_path}" "${backup_path}"
+        else
+            echo "Pre-git backup already exists for ${backup_rel}, preserving original backup..."
+        fi
+    fi
+}
+
+function backup_existing_local_configs {
+    if [ -d "${KLIPPER_CONFIG_DIR}" ]; then
+        echo "Checking for existing local configs to back up once into ${PRE_GIT_BACKUP_DIR}..."
+        for cfg in "${PRINTER_CUSTOM_FILES[@]}"; do
+            backup_file_once "${KLIPPER_CONFIG_DIR}/${cfg}" "${cfg}"
+        done
+        # Preserve any locally edited non-symlink copies under rome/ before create_rome_dir recreates it.
+        backup_file_once "${ROME_DIR}/extruder_feeder.cfg" "rome/extruder_feeder.cfg"
+        backup_file_once "${ROME_DIR}/mmu_splitter.cfg" "rome/mmu_splitter.cfg"
+    else
+        echo -e "ERROR: ${KLIPPER_CONFIG_DIR} not found."
+        exit 1
+    fi
+}
+
 function create_rome_dir {
     if [ -d "${ROME_DIR}" ]; then
-        rm -rf "${ROME_DIR}" 
+        rm -rf "${ROME_DIR}"
     fi
     if [ -d "${KLIPPER_CONFIG_DIR}" ]; then
         echo "Creating rome folder..."
@@ -125,17 +169,21 @@ function link_rome_macros {
         if [ -d "${ROME_DIR}" ]; then
             echo "Linking macro files..."
 
+            # Top-level setup configs
+            ln -sf "${SRCDIR}/klipper_macro/mmu_splitter.cfg" "${ROME_DIR}/mmu_splitter.cfg"
+            ln -sf "${SRCDIR}/klipper_macro/extruder_feeder.cfg" "${ROME_DIR}/extruder_feeder.cfg"
+
             # Base
             ln -sf "${SRCDIR}/klipper_macro/base/config.cfg" "${ROME_BASE_DIR}/config.cfg"
             ln -sf "${SRCDIR}/klipper_macro/base/macros.cfg" "${ROME_BASE_DIR}/macros.cfg"
 
             # Extruder
-            ln -sf "${SRCDIR}/klipper_macro/extruder/base.cfg" "${ROME_EXTRUDER_DIR/}/base.cfg"
-            ln -sf "${SRCDIR}/klipper_macro/extruder/orbiter_504.cfg" "${ROME_EXTRUDER_DIR/}/orbiter_504.cfg"
+            ln -sf "${SRCDIR}/klipper_macro/extruder/base.cfg" "${ROME_EXTRUDER_DIR}/base.cfg"
+            ln -sf "${SRCDIR}/klipper_macro/extruder/orbiter_504.cfg" "${ROME_EXTRUDER_DIR}/orbiter_504.cfg"
             ln -sf "${SRCDIR}/klipper_macro/extruder/orbiter_1004.cfg" "${ROME_EXTRUDER_DIR}/orbiter_1004.cfg"
 
             # Feeder
-            ln -sf "${SRCDIR}/klipper_macro/feeder/feeder_1_orbiter_504.cfg" "${ROME_FEEDER_DIR/}/feeder_1_orbiter_504.cfg"
+            ln -sf "${SRCDIR}/klipper_macro/feeder/feeder_1_orbiter_504.cfg" "${ROME_FEEDER_DIR}/feeder_1_orbiter_504.cfg"
             ln -sf "${SRCDIR}/klipper_macro/feeder/feeder_1_orbiter_1004.cfg" "${ROME_FEEDER_DIR}/feeder_1_orbiter_1004.cfg"
             ln -sf "${SRCDIR}/klipper_macro/feeder/feeder_2_orbiter_504.cfg" "${ROME_FEEDER_DIR}/feeder_2_orbiter_504.cfg"
             ln -sf "${SRCDIR}/klipper_macro/feeder/feeder_2_orbiter_1004.cfg" "${ROME_FEEDER_DIR}/feeder_2_orbiter_1004.cfg"
@@ -166,24 +214,13 @@ function link_rome_macros {
     fi
 }
 
-function copy_rome_macros {
+function link_printer_custom_configs {
     if [ -d "${KLIPPER_CONFIG_DIR}" ]; then
-        if [ -d "${ROME_DIR}" ]; then
-            echo "Copy macro files..."
-
-            # Configs
-            cp "${SRCDIR}/klipper_macro/mmu_splitter.cfg" "${ROME_DIR}/mmu_splitter.cfg"
-            cp "${SRCDIR}/klipper_macro/extruder_feeder.cfg" "${ROME_DIR}/extruder_feeder.cfg"
-
-            if [ -f "${KLIPPER_CONFIG_DIR}/rome.cfg" ]; then
-                echo "skipping rome.cfg..."
-            else
-                cp "${SRCDIR}/klipper_macro/rome.cfg" "${KLIPPER_CONFIG_DIR}/rome.cfg"
-            fi
-        else
-            echo -e "ERROR: ${ROME_DIR} not found."
-            exit 1
-        fi
+        echo "Linking printer_custom configs..."
+        for cfg in "${PRINTER_CUSTOM_FILES[@]}"; do
+            backup_file_once "${KLIPPER_CONFIG_DIR}/${cfg}" "${cfg}"
+            ln -sf "${SRCDIR}/printer_custom/${cfg}" "${KLIPPER_CONFIG_DIR}/${cfg}"
+        done
     else
         echo -e "ERROR: ${KLIPPER_CONFIG_DIR} not found."
         exit 1
@@ -222,9 +259,10 @@ done
 # Run steps
 get_ratos_version
 stop_klipper
+backup_existing_local_configs
 create_rome_dir
 link_rome_macros
-copy_rome_macros
+link_printer_custom_configs
 link_rome_extras
 start_klipper
 
