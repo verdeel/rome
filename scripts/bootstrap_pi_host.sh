@@ -73,7 +73,12 @@ REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 PRINTER_CFG="${CONFIG_DIR}/printer.cfg"
 MOONRAKER_CONF="${CONFIG_DIR}/moonraker.conf"
 RATOS_VARS_CFG="${CONFIG_DIR}/ratos-variables.cfg"
+CROWSNEST_CONF="${CONFIG_DIR}/crowsnest.conf"
 REF_RATOS_VARS_CFG="${REPO_DIR}/reference/ratos-variables.cfg"
+SEED_CROWSNEST_CONF="${REPO_DIR}/reference/crowsnest.conf"
+if [ ! -f "${SEED_CROWSNEST_CONF}" ]; then
+    SEED_CROWSNEST_CONF="${REPO_DIR}/printer_custom/crowsnest.conf"
+fi
 
 dbg 1 "Config dir='${CONFIG_DIR}', repo='${REPO_DIR}', dry_run=${DRY_RUN}, skip_install=${SKIP_INSTALL}."
 
@@ -99,15 +104,16 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
-MERGE_RESULT="$(python3 - "${PRINTER_CFG}" "${MOONRAKER_CONF}" "${RATOS_VARS_CFG}" "${REF_RATOS_VARS_CFG}" "${TIMESTAMP}" "${DRY_RUN}" <<'PYEOF'
+MERGE_RESULT="$(python3 - "${PRINTER_CFG}" "${MOONRAKER_CONF}" "${RATOS_VARS_CFG}" "${REF_RATOS_VARS_CFG}" "${CROWSNEST_CONF}" "${SEED_CROWSNEST_CONF}" "${TIMESTAMP}" "${DRY_RUN}" <<'PYEOF'
 import ast
 import configparser
+import glob
 import os
 import re
 import shutil
 import sys
 
-printer_path, moonraker_path, vars_path, ref_vars_path, ts, dry_run_str = sys.argv[1:7]
+printer_path, moonraker_path, vars_path, ref_vars_path, crowsnest_path, seed_crowsnest_path, ts, dry_run_str = sys.argv[1:9]
 dry_run = dry_run_str == "1"
 
 
@@ -344,6 +350,105 @@ print("MOONRAKER_MODIFIED=" + ("1" if m_modified else "0"))
 print("MOONRAKER_SUMMARY=" + ("; ".join(m_changes) if m_changes else "already up to date"))
 print("VARS_MODIFIED=" + ("1" if v_modified else "0"))
 print("VARS_SUMMARY=" + ("; ".join(v_changes) if v_changes else "no missing pid_prof_* or ratos_skew_profile entries to seed"))
+
+
+# --- 4. Materialize & configure local host-owned crowsnest.conf (auto-detecting V4L2 camera device cleanly) ---
+def detect_best_v4l2_device(current_dev: str) -> str:
+    cur = (current_dev or "").strip()
+    if cur.startswith("/dev/v4l/by-id/") and os.path.exists(cur):
+        return cur
+    by_id = sorted(glob.glob("/dev/v4l/by-id/*"))
+    if by_id:
+        idx0 = [p for p in by_id if p.endswith("-video-index0")]
+        return idx0[0] if idx0 else by_id[0]
+    v4l_sys = sorted(glob.glob("/sys/class/video4linux/video*"))
+    preferred_nodes = []
+    fallback_nodes = []
+    for sys_dir in v4l_sys:
+        dev_name = os.path.basename(sys_dir)
+        dev_node = f"/dev/{dev_name}"
+        if not os.path.exists(dev_node):
+            continue
+        label = ""
+        name_file = os.path.join(sys_dir, "name")
+        if os.path.isfile(name_file):
+            try:
+                with open(name_file, "r", encoding="utf-8", errors="ignore") as nf:
+                    label = nf.read().strip().lower()
+            except OSError:
+                pass
+        if label.startswith(("bcm2835-", "rpi-hevc", "pispbe")):
+            fallback_nodes.append(dev_node)
+        else:
+            preferred_nodes.append(dev_node)
+    if preferred_nodes:
+        return preferred_nodes[0]
+    if cur and os.path.exists(cur):
+        return cur
+    return "/dev/video0"
+
+
+c_modified = False
+c_changes = []
+was_symlink = os.path.islink(crowsnest_path)
+c_exists = os.path.exists(crowsnest_path)
+
+if c_exists:
+    with open(crowsnest_path, "r", encoding="utf-8") as cf:
+        c_orig = cf.read()
+elif os.path.isfile(seed_crowsnest_path):
+    with open(seed_crowsnest_path, "r", encoding="utf-8") as cf:
+        c_orig = cf.read()
+    c_changes.append("seeded from template")
+else:
+    c_orig = (
+        "[crowsnest]\n"
+        "log_path: /home/pi/printer_data/logs/crowsnest.log\n"
+        "log_level: quiet\n"
+        "delete_log: true\n"
+        "no_proxy: false\n\n"
+        "[cam 1]\n"
+        "mode: ustreamer\n"
+        "enable_rtsp: false\n"
+        "rtsp_port: 8554\n"
+        "port: 8080\n"
+        "device: /dev/video0\n"
+        "resolution: 640x480\n"
+        "max_fps: 15\n"
+    )
+    c_changes.append("created default crowsnest.conf")
+
+c_new = c_orig
+c_new, n_ll = re.subn(r"(?mi)^(\s*log_level\s*:\s*)(?!quiet\b)\S+", r"\g<1>quiet", c_new, count=1)
+if n_ll > 0:
+    c_changes.append("set log_level: quiet")
+c_new, n_dl = re.subn(r"(?mi)^(\s*delete_log\s*:\s*)(?!true\b)\S+", r"\g<1>true", c_new, count=1)
+if n_dl > 0:
+    c_changes.append("set delete_log: true")
+
+m_dev = re.search(r"(?mi)^\s*device\s*:\s*(\S+)", c_new)
+cur_dev = m_dev.group(1) if m_dev else "/dev/video0"
+best_dev = detect_best_v4l2_device(cur_dev)
+if best_dev != cur_dev and m_dev is not None:
+    c_new = re.sub(r"(?mi)^(\s*device\s*:\s*)\S+", lambda m: m.group(1) + best_dev, c_new, count=1)
+    c_changes.append(f"updated camera device {cur_dev} -> {best_dev}")
+
+if was_symlink:
+    c_changes.insert(0, "materialized symlink into local host-owned file")
+
+c_modified = bool(was_symlink or (not c_exists) or (c_new != c_orig))
+if c_modified and not dry_run:
+    if c_exists and not was_symlink:
+        shutil.copy2(crowsnest_path, f"{crowsnest_path}.bak.{ts}")
+    if was_symlink:
+        os.unlink(crowsnest_path)
+    tmp_c = f"{crowsnest_path}.boot_tmp"
+    with open(tmp_c, "w", encoding="utf-8", newline="\n") as cf:
+        cf.write(c_new if c_new.endswith("\n") else (c_new + "\n"))
+    os.replace(tmp_c, crowsnest_path)
+
+print("CROWSNEST_MODIFIED=" + ("1" if c_modified else "0"))
+print("CROWSNEST_SUMMARY=" + ("; ".join(c_changes) if c_changes else f"already configured (device={cur_dev})"))
 PYEOF
 )"
 
@@ -353,15 +458,18 @@ MOONRAKER_MODIFIED="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^MOONRAKER_MOD
 MOONRAKER_SUMMARY="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^MOONRAKER_SUMMARY=//p')"
 VARS_MODIFIED="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^VARS_MODIFIED=//p')"
 VARS_SUMMARY="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^VARS_SUMMARY=//p')"
+CROWSNEST_MODIFIED="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^CROWSNEST_MODIFIED=//p')"
+CROWSNEST_SUMMARY="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^CROWSNEST_SUMMARY=//p')"
 
 dbg 3 "printer.cfg modified=${PRINTER_MODIFIED} (${PRINTER_SUMMARY})"
-dbg 4 "moonraker.conf modified=${MOONRAKER_MODIFIED} (${MOONRAKER_SUMMARY}); ratos-variables.cfg modified=${VARS_MODIFIED} (${VARS_SUMMARY})"
+dbg 4 "moonraker.conf modified=${MOONRAKER_MODIFIED} (${MOONRAKER_SUMMARY}); ratos-variables.cfg modified=${VARS_MODIFIED} (${VARS_SUMMARY}); crowsnest.conf modified=${CROWSNEST_MODIFIED} (${CROWSNEST_SUMMARY})"
 
 echo "=== RatOS 2.1.3 Host Config Bootstrap ==="
 if [ "${DRY_RUN}" -eq 1 ]; then
     echo "  [DRY-RUN] printer.cfg        : ${PRINTER_SUMMARY}"
     echo "  [DRY-RUN] moonraker.conf     : ${MOONRAKER_SUMMARY}"
     echo "  [DRY-RUN] ratos-variables.cfg: ${VARS_SUMMARY}"
+    echo "  [DRY-RUN] crowsnest.conf     : ${CROWSNEST_SUMMARY}"
     exit 0
 fi
 
@@ -385,6 +493,12 @@ else
     echo "  [OK]      ${RATOS_VARS_CFG} (${VARS_SUMMARY})"
 fi
 
+if [ "${CROWSNEST_MODIFIED}" = "1" ]; then
+    echo "  [UPDATED] ${CROWSNEST_CONF} -> ${CROWSNEST_SUMMARY}"
+else
+    echo "  [OK]      ${CROWSNEST_CONF} (${CROWSNEST_SUMMARY})"
+fi
+
 # Run ~/rome/install.sh to create/refresh symlinks and restart Klipper
 if [ "${SKIP_INSTALL}" -eq 0 ]; then
     dbg 5 "Running '${REPO_DIR}/install.sh' to deploy symlinks and restart Klipper..."
@@ -400,6 +514,32 @@ if [ "${MOONRAKER_MODIFIED}" = "1" ]; then
         echo "  Restarted moonraker.service."
     else
         echo "  Reminder: Restart Moonraker from Mainsail Power menu to apply moonraker.conf changes."
+    fi
+fi
+
+# Ensure crowsnest.service is enabled and running (restarting if crowsnest.conf changed)
+if systemctl list-unit-files "crowsnest.service" >/dev/null 2>&1 || systemctl list-units --full -all -t service --no-legend 2>/dev/null | grep -Fq "crowsnest.service"; then
+    dbg 7 "Ensuring crowsnest.service is enabled and active..."
+    crowsnest_need_restart="${CROWSNEST_MODIFIED}"
+    if ! systemctl is-active --quiet crowsnest 2>/dev/null; then
+        crowsnest_need_restart="1"
+    fi
+    if ! systemctl is-enabled --quiet crowsnest 2>/dev/null; then
+        if [ -t 0 ]; then
+            sudo systemctl enable crowsnest || true
+        else
+            sudo -n systemctl enable crowsnest 2>/dev/null || true
+        fi
+    fi
+    if [ "${crowsnest_need_restart}" = "1" ]; then
+        if [ -t 0 ]; then
+            sudo systemctl restart crowsnest
+            echo "  Enabled and restarted crowsnest.service."
+        elif sudo -n systemctl restart crowsnest 2>/dev/null; then
+            echo "  Enabled and restarted crowsnest.service."
+        else
+            echo "  Reminder: Start/restart Crowsnest from Mainsail Power menu to activate webcam streaming."
+        fi
     fi
 fi
 

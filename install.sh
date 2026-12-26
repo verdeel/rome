@@ -36,7 +36,6 @@ PRINTER_CUSTOM_FILES=(
     "customtuning.cfg"
     "buttons.cfg"
     "rome.cfg"
-    "crowsnest.conf"
 )
 
 function get_ratos_version {
@@ -118,6 +117,7 @@ function backup_existing_local_configs {
         for cfg in "${PRINTER_CUSTOM_FILES[@]}"; do
             backup_file_once "${KLIPPER_CONFIG_DIR}/${cfg}" "${cfg}"
         done
+        backup_file_once "${KLIPPER_CONFIG_DIR}/crowsnest.conf" "crowsnest.conf"
         # Preserve any locally edited non-symlink copies under rome/ before create_rome_dir recreates it.
         backup_file_once "${ROME_DIR}/extruder_feeder.cfg" "rome/extruder_feeder.cfg"
         backup_file_once "${ROME_DIR}/mmu_splitter.cfg" "rome/mmu_splitter.cfg"
@@ -239,6 +239,20 @@ function link_printer_custom_configs {
             backup_file_once "${KLIPPER_CONFIG_DIR}/${cfg}" "${cfg}"
             ln -sf "${SRCDIR}/printer_custom/${cfg}" "${KLIPPER_CONFIG_DIR}/${cfg}"
         done
+        # Keep crowsnest.conf as a regular host-owned file so Pi-specific /dev/v4l/by-id/* camera paths never dirty ~/rome.
+        local crowsnest_target="${KLIPPER_CONFIG_DIR}/crowsnest.conf"
+        local crowsnest_seed="${SRCDIR}/reference/crowsnest.conf"
+        if [ ! -f "${crowsnest_seed}" ]; then
+            crowsnest_seed="${SRCDIR}/printer_custom/crowsnest.conf"
+        fi
+        if [ -L "${crowsnest_target}" ]; then
+            echo "Converting symlinked crowsnest.conf into a local host-owned file..."
+            rm -f "${crowsnest_target}"
+            cp "${crowsnest_seed}" "${crowsnest_target}"
+        elif [ ! -e "${crowsnest_target}" ] && [ -f "${crowsnest_seed}" ]; then
+            echo "Seeding local host-owned crowsnest.conf..."
+            cp "${crowsnest_seed}" "${crowsnest_target}"
+        fi
     else
         echo -e "ERROR: ${KLIPPER_CONFIG_DIR} not found."
         exit 1

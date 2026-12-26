@@ -8,17 +8,19 @@
       - printer.cfg            (required: bootstrap includes + Klipper SAVE_CONFIG calibration blocks)
       - moonraker.conf         (required: [update_manager rome] + local Moonraker settings)
       - ratos-variables.cfg    (optional: pulled when present; skipped cleanly on RatOS RC3 installs)
-    and exports Moonraker's `http://<host>/server/database/item?namespace=mainsail` read-only JSON state via
+      - crowsnest.conf         (optional: pulled when present; host-owned camera device & ustreamer config)
+    and exports Moonraker's `namespace=mainsail` UI database + `/server/webcams/list` webcam registry via
     Python 3 into:
       - mainsail_ui_state.json (volatile `console.commandHistory` and `gcodehistory` stripped; deterministically
                                 sorted, 2-space indented UTF-8 JSON with strict `[]` array preservation)
+      - moonraker_webcams.json (Moonraker `/server/webcams/list` webcam definitions, deterministically sorted)
 
-    When `-AutoPush` is passed and `git status --porcelain` reports changes across the 4 host-owned
+    When `-AutoPush` is passed and `git status --porcelain` reports changes across the 6 host-owned
     reference files (`reference/printer.cfg`, `reference/moonraker.conf`, `reference/ratos-variables.cfg`,
-    `reference/mainsail_ui_state.json`), stages and commits ONLY those 4 host-owned files (leaving IDE-owned
-    `reference/mainsail_macro_groups.json`, `reference/superslicer_ratos_2_1.md`, and any edits outside
-    `reference/` completely untouched) with `"Sync Pi calibration and Mainsail UI state (<timestamp>)"` and
-    pushes to `origin` on the current branch.
+    `reference/crowsnest.conf`, `reference/mainsail_ui_state.json`, `reference/moonraker_webcams.json`),
+    stages and commits ONLY those host-owned files (leaving IDE-owned `reference/mainsail_macro_groups.json`,
+    `reference/superslicer_ratos_2_1.md`, and any edits outside `reference/` completely untouched) with
+    `"Sync Pi calibration and Mainsail UI state (<timestamp>)"` and pushes to `origin` on the current branch.
 
 .PARAMETER PiHost
     SSH user@host target (or IP/hostname) for the Raspberry Pi. Defaults to "pi@192.168.0.52".
@@ -404,9 +406,181 @@ if ($env:ROME_SKIP_SCP_FOR_TEST -ne "1") {
     $results += Invoke-ScpStageFile -FileName "moonraker.conf" -Required $true -DbgPullStep 5 -DbgApplyStep 6
     # 3. ratos-variables.cfg (optional - absent on RatOS RC3, present on RatOS 2.1.0+)
     $results += Invoke-ScpStageFile -FileName "ratos-variables.cfg" -Required $false -DbgPullStep 7 -DbgApplyStep 8
+    # 4. crowsnest.conf (optional - host-owned camera / ustreamer configuration)
+    $results += Invoke-ScpStageFile -FileName "crowsnest.conf" -Required $false -DbgPullStep 9 -DbgApplyStep 10
 }
-# 4. mainsail_ui_state.json (Moonraker namespace=mainsail snapshot, volatile commandHistory stripped)
-$results += Invoke-MainsailUiExport -DbgFetchStep 9 -DbgSaveStep 10
+# 5. mainsail_ui_state.json (Moonraker namespace=mainsail snapshot, volatile commandHistory stripped)
+$results += Invoke-MainsailUiExport -DbgFetchStep 11 -DbgSaveStep 12
+
+# 6. moonraker_webcams.json (Moonraker GET /server/webcams/list snapshot)
+function Invoke-MoonrakerWebcamsExport {
+    param(
+        [Parameter(Mandatory = $true)][int]$DbgFetchStep,
+        [Parameter(Mandatory = $true)][int]$DbgSaveStep
+    )
+
+    $fileName = "moonraker_webcams.json"
+    $destPath = Join-Path $referenceDir $fileName
+    $stagePath = Join-Path $referenceDir ".${fileName}.pull_tmp"
+
+    if (Test-Path -LiteralPath $stagePath) {
+        Remove-Item -LiteralPath $stagePath -Force -ErrorAction SilentlyContinue
+    }
+
+    Write-PullDebug -Step $DbgFetchStep -Message "Exporting Moonraker '/server/webcams/list' registry from '$httpHost' via Python..."
+
+    $pyWebcams = @'
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+
+def sanitize_webcam_entry(entry):
+    if not isinstance(entry, dict):
+        return None
+    allowed_keys = (
+        "aspect_ratio",
+        "enabled",
+        "extra_data",
+        "flip_horizontal",
+        "flip_vertical",
+        "icon",
+        "location",
+        "name",
+        "rotation",
+        "service",
+        "snapshot_url",
+        "source",
+        "stream_url",
+        "target_fps",
+        "target_fps_idle",
+        "uid",
+    )
+    cleaned = {}
+    for k in allowed_keys:
+        if k in entry:
+            cleaned[k] = entry[k]
+    if "name" not in cleaned or "stream_url" not in cleaned:
+        return None
+    return cleaned
+
+
+def main():
+    http_host = sys.argv[1]
+    stage_path = sys.argv[2]
+    mock_path = os.environ.get("ROME_MOCK_PULL_WEBCAMS_JSON", "").strip()
+
+    raw_envelope = None
+    if mock_path:
+        with open(mock_path, "r", encoding="utf-8") as f:
+            raw_envelope = json.load(f)
+    else:
+        candidates = [f"http://{http_host}"]
+        if ":" not in http_host.rsplit("]", 1)[-1]:
+            candidates.append(f"http://{http_host}:7125")
+
+        last_err = None
+        for base in candidates:
+            url = f"{base}/server/webcams/list"
+            req = urllib.request.Request(url, method="GET")
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    raw_envelope = json.loads(resp.read().decode("utf-8"))
+                    break
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    print("__SKIPPED_404__")
+                    sys.exit(0)
+                last_err = f"HTTP {e.code} from {url}"
+                break
+            except Exception as e:
+                last_err = f"{url}: {e}"
+                continue
+
+        if raw_envelope is None:
+            sys.stderr.write(f"Failed to GET Moonraker /server/webcams/list ({last_err})\n")
+            sys.exit(1)
+
+    if isinstance(raw_envelope, dict) and isinstance(raw_envelope.get("result"), dict):
+        raw_list = raw_envelope["result"].get("webcams", [])
+    elif isinstance(raw_envelope, dict) and isinstance(raw_envelope.get("webcams"), list):
+        raw_list = raw_envelope["webcams"]
+    else:
+        raw_list = []
+
+    webcams = []
+    if isinstance(raw_list, list):
+        for item in raw_list:
+            san = sanitize_webcam_entry(item)
+            if san is not None:
+                webcams.append(san)
+
+    webcams.sort(key=lambda w: (str(w.get("name", "")), str(w.get("uid", ""))))
+    out_obj = {"webcams": webcams}
+    formatted = json.dumps(out_obj, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+    with open(stage_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(formatted)
+
+    print("__UPDATED__")
+
+
+if __name__ == "__main__":
+    main()
+'@
+
+    $localPrevEap = $ErrorActionPreference
+    $prevPyUtf8 = $env:PYTHONUTF8
+    $prevPyEnc = $env:PYTHONIOENCODING
+    $ErrorActionPreference = "Continue"
+    $env:PYTHONUTF8 = "1"
+    $env:PYTHONIOENCODING = "utf-8"
+    try {
+        $pyOut = $pyWebcams | & $pythonCmd.Source -B - $httpHost $stagePath 2>&1
+        $pyCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $localPrevEap
+        $env:PYTHONUTF8 = $prevPyUtf8
+        $env:PYTHONIOENCODING = $prevPyEnc
+    }
+
+    $pyText = ($pyOut | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
+    if ($pyCode -ne 0) {
+        if (Test-Path -LiteralPath $stagePath) {
+            Remove-Item -LiteralPath $stagePath -Force -ErrorAction SilentlyContinue
+        }
+        $detail = if ([string]::IsNullOrWhiteSpace($pyText)) { "python exited with code $pyCode" } else { $pyText.Trim() }
+        Write-Error "PULL ERROR: Failed to export Moonraker webcams list from '$httpHost': $detail"
+        exit 1
+    }
+
+    if ($pyText -match "__SKIPPED_404__") {
+        if (Test-Path -LiteralPath $stagePath) {
+            Remove-Item -LiteralPath $stagePath -Force -ErrorAction SilentlyContinue
+        }
+        Write-PullDebug -Step $DbgSaveStep -Message "Moonraker '/server/webcams/list' returned HTTP 404; skipping cleanly."
+        return [PSCustomObject]@{
+            FileName = $fileName
+            Status   = "Skipped (webcams endpoint unavailable)"
+            Bytes    = 0
+            Updated  = $false
+        }
+    }
+
+    Move-Item -LiteralPath $stagePath -Destination $destPath -Force
+    $sizeBytes = (Get-Item -LiteralPath $destPath).Length
+    Write-PullDebug -Step $DbgSaveStep -Message "Exported Moonraker webcam registry to '$destPath' ($sizeBytes bytes)."
+    return [PSCustomObject]@{
+        FileName = $fileName
+        Status   = "Updated"
+        Bytes    = $sizeBytes
+        Updated  = $true
+    }
+}
+
+$results += Invoke-MoonrakerWebcamsExport -DbgFetchStep 13 -DbgSaveStep 14
 
 # Non-destructive credential keyword check (AGENTS.md: never commit secrets/tokens/passwords)
 $secretPattern = "(?i)^\s*[""']?(api_key|bot_token|password|passwd|webhook_url|access_token|secret)[""']?\s*[:=]"
@@ -474,13 +648,15 @@ if ($AutoPush.IsPresent) {
         return $gText
     }
 
-    # Scope strictly to the 4 host-owned reference paths so IDE-owned files inside reference/
+    # Scope strictly to the 6 host-owned reference paths so IDE-owned files inside reference/
     # (`mainsail_macro_groups.json`, `superslicer_ratos_2_1.md`) and edits outside reference/ stay untouched (M-17).
     $hostOwnedRefPaths = @(
         "reference/printer.cfg",
         "reference/moonraker.conf",
         "reference/ratos-variables.cfg",
-        "reference/mainsail_ui_state.json"
+        "reference/crowsnest.conf",
+        "reference/mainsail_ui_state.json",
+        "reference/moonraker_webcams.json"
     )
 
     $activeHostRefPaths = @()

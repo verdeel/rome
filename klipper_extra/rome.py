@@ -11,6 +11,7 @@ DEBUG_OOZE_EX = True
 DEBUG_LOAD = True
 DEBUG_SYNC = True
 DEBUG_RUNOUT = True
+DEBUG_UI = True
 
 # Safe iteration / distance caps for synchronous M400 sensor polling loops (R-04)
 MAX_CAN_HOME_CLEAR_STEPS = 150    # 150 x 1 mm @ F600 (15 s / 150 mm max hotend clear)
@@ -45,6 +46,11 @@ class ROME:
         self.configured_idle_timeout = 21600
         self._idle_timeout_overridden = False
         self._toolchange_state_saved = False
+        self.debug_ui = DEBUG_UI
+        self._synced_feeders = set()
+        self._last_ui_snapshot = None
+        self._sensor_hooks_installed = False
+        self._suppress_ui_log = False
         self._orig_cancel_print_handler = None
         self._orig_resume_handler = None
         self.toolhead_filament_sensor = self.printer.lookup_object("filament_switch_sensor toolhead_filament_sensor")
@@ -82,6 +88,7 @@ class ROME:
         self.unload_filament_after_print = self.config.getfloat('unload_filament_after_print', 1)
         self.wipe_tower_acceleration = self.config.getfloat('wipe_tower_acceleration', 5000.0)
         self.use_ooze_ex = self.config.getfloat('use_ooze_ex', 1)
+        self.debug_ui = self.config.getboolean('debug_ui', DEBUG_UI)
 
         self.runout_detected = False
         self.infinite_spool = False
@@ -217,15 +224,601 @@ class ROME:
                 if DEBUG_STATE:
                     self.gcode.respond_info("[ROME-DBG-19] Wrapped RESUME with ROME pause-cleanup hook")
 
+        self._install_reactive_sensor_hooks()
+        self.refresh_ui_tool_status(reason="klippy:ready", force=True)
+
+    # -----------------------------------------------------------------------------------------------------------------------------
+    # 3-State Filament Certainty (`EMPTY` / `KNOWN` / `UNKNOWN`), Live `T0..T3` Status & Mainsail Confirmation Prompts
+    # -----------------------------------------------------------------------------------------------------------------------------
+    def _dbg_ui(self, step_num, message):
+        """Emit sequentially numbered `[ROME-DBG-30..36]` UI/certainty diagnostic line when `self.debug_ui` is True."""
+        if self.debug_ui:
+            self.gcode.respond_info("[ROME-DBG-%02d] %s" % (int(step_num), str(message)))
+
+    def _is_printing_gcode_active(self):
+        """Return True while RatOS `START_PRINT.is_printing_gcode` is True (active G-code print motion)."""
+        sp_macro = self.printer.lookup_object("gcode_macro START_PRINT", None)
+        if sp_macro is not None:
+            raw_flag = getattr(sp_macro, "variables", {}).get("is_printing_gcode", False)
+            if isinstance(raw_flag, bool):
+                if raw_flag:
+                    return True
+            elif str(raw_flag).strip().lower() == "true":
+                return True
+        return False
+
+    def get_filament_certainty_state(self):
+        """Compute 3-state toolhead filament certainty (`EMPTY`, `KNOWN`, or `UNKNOWN`):
+          - `EMPTY`: `toolhead_filament_sensor` is clear.
+          - `KNOWN`: `toolhead_filament_sensor` is triggered and `Selected_Filament` is in `1..tool_count`.
+          - `UNKNOWN`: `toolhead_filament_sensor` is triggered while `Selected_Filament <= 0` (e.g. reboot or cold abort)."""
+        th_present = bool(self.toolhead_filament_sensor_triggered()) if self.toolhead_filament_sensor is not None else False
+        if not th_present:
+            return "EMPTY"
+        if 1 <= int(self.Selected_Filament) <= int(self.tool_count):
+            return "KNOWN"
+        return "UNKNOWN"
+
+    def compute_t_macro_visuals(self):
+        """Compute `(certainty, [(macro_name, active_bool, color_hex), ...])` for `T0..T{tool_count-1}`:
+          - `EMPTY`: `active=False` on all `T0..T3`; `"f59e0b"` amber if rear motor manually synced while clear,
+            `"22c55e"` green if rear feeder sensor present, else `""`.
+          - `KNOWN`: `active=True, color="ffffff"` strictly on `T{Selected_Filament - 1}`; other lanes `"22c55e"` or `""`.
+          - `UNKNOWN`: `active=False` on all `T0..T3`; `"ef4444"` red warning on populated lanes, `"f59e0b"` amber on empty lanes."""
+        certainty = self.get_filament_certainty_state()
+        lanes = []
+        for idx in range(1, self.tool_count + 1):
+            m_name = "T%d" % (idx - 1,)
+            present = self.feeder_filament_present(idx)
+            if certainty == "EMPTY":
+                active = False
+                if idx in self._synced_feeders:
+                    color = "f59e0b"
+                elif present:
+                    color = "22c55e"
+                else:
+                    color = ""
+            elif certainty == "KNOWN":
+                if idx == self.Selected_Filament:
+                    active = True
+                    color = "ffffff"
+                else:
+                    active = False
+                    color = "22c55e" if present else ""
+            else:
+                # UNKNOWN: never guess a lane; warn across all lanes
+                active = False
+                color = "ef4444" if present else "f59e0b"
+            lanes.append((m_name, active, color))
+        return certainty, lanes
+
+    def refresh_ui_tool_status(self, reason="", force=False):
+        """Update `[gcode_macro T0..T3]` `active` and `color` variables directly in Python memory
+        (copy-on-write dict update matching Klipper's `GCodeMacro.cmd_SET_GCODE_VARIABLE`) so Moonraker
+        pushes live status to Mainsail without queueing G-code commands during mid-print toolchanges.
+        Expected machine state: Any (reactor callback, G-code command, or `klippy:ready`).
+        Side effects: Mutates `gcode_macro T0..T3` `.variables` dicts when changed."""
+        certainty, lanes = self.compute_t_macro_visuals()
+        snapshot = (certainty, tuple(lanes))
+        if not force and snapshot == self._last_ui_snapshot:
+            return
+        self._last_ui_snapshot = snapshot
+
+        for m_name, active_val, color_val in lanes:
+            macro_obj = self.printer.lookup_object("gcode_macro " + m_name, None)
+            if macro_obj is not None and hasattr(macro_obj, "variables") and isinstance(macro_obj.variables, dict):
+                new_vars = dict(macro_obj.variables)
+                new_vars["active"] = bool(active_val)
+                new_vars["color"] = str(color_val)
+                macro_obj.variables = new_vars
+
+        if not self._suppress_ui_log:
+            lane_summary = ", ".join(
+                "%s=(active=%s,color='%s')" % (m_name, act, col) for (m_name, act, col) in lanes
+            )
+            self._dbg_ui(
+                30,
+                "UI tool bar refreshed (%s): certainty=%s | %s" % (reason or "update", certainty, lane_summary),
+            )
+
+    def _install_reactive_sensor_hooks(self):
+        """Attach lightweight Python listeners to `note_filament_present` on all 5 filament sensors
+        (`toolhead_filament_sensor` + `feeder_1..4_filament_sensor`) so `T0..T3` pill colors update
+        immediately when filament enters or leaves any switch."""
+        if self._sensor_hooks_installed:
+            return
+        hooked = []
+        candidates = []
+        if self.toolhead_filament_sensor is not None:
+            candidates.append(("toolhead_filament_sensor", self.toolhead_filament_sensor))
+        for idx in range(1, self.tool_count + 1):
+            sens = self.get_feeder_sensor(idx)
+            if sens is not None:
+                candidates.append(("feeder_%d_filament_sensor" % (idx,), sens))
+
+        for s_name, sens_obj in candidates:
+            helper = getattr(sens_obj, "runout_helper", None)
+            orig_fn = getattr(helper, "note_filament_present", None) if helper is not None else None
+            if callable(orig_fn) and not getattr(orig_fn, "_rome_ui_hooked", False):
+                def _make_wrapper(orig, label):
+                    def _wrapped(*args, **kwargs):
+                        res = orig(*args, **kwargs)
+                        try:
+                            self.refresh_ui_tool_status(reason="sensor:" + label)
+                        except Exception:
+                            logging.exception("ROME: Sensor UI refresh hook error on %s", label)
+                        return res
+                    _wrapped._rome_ui_hooked = True
+                    return _wrapped
+                helper.note_filament_present = _make_wrapper(orig_fn, s_name)
+                hooked.append(s_name)
+
+        self._sensor_hooks_installed = True
+        self._dbg_ui(31, "Installed reactive T0..T3 UI hooks on %d sensor(s): %s" % (len(hooked), ", ".join(hooked)))
+
+    def _emit_ui_prompt(self, title, text_lines, button_groups, footer_buttons=None):
+        """Emit a Mainsail `// action:prompt_*` modal dialog via `gcode.respond_raw`.
+        Parameters:
+          title (str): Modal headline.
+          text_lines (list[str]): Body description lines.
+          button_groups (list[list[tuple[str, str, str]]]): Grouped `(label, gcode, color)` rows.
+          footer_buttons (list[tuple[str, str, str]] | None): Footer `(label, gcode, color)` buttons.
+        Side effects: Sends `// action:prompt_begin ... // action:prompt_show` to Mainsail."""
+        raw_lines = ["// action:prompt_begin %s" % (str(title),)]
+        for txt in (text_lines or []):
+            if txt:
+                raw_lines.append("// action:prompt_text %s" % (str(txt),))
+        btn_count = 0
+        for grp in (button_groups or []):
+            if not grp:
+                continue
+            raw_lines.append("// action:prompt_button_group_start")
+            for label, cmd, color in grp:
+                raw_lines.append("// action:prompt_button %s|%s|%s" % (label, cmd, color))
+                btn_count += 1
+            raw_lines.append("// action:prompt_button_group_end")
+        for f_label, f_cmd, f_color in (footer_buttons or [("Cancel", "ROME_UI_CLOSE_PROMPT", "secondary")]):
+            raw_lines.append("// action:prompt_footer_button %s|%s|%s" % (f_label, f_cmd, f_color))
+        raw_lines.append("// action:prompt_show")
+
+        for ln in raw_lines:
+            self.gcode.respond_raw(ln)
+        self._dbg_ui(33, "Opened Mainsail prompt '%s' (%d action buttons)" % (title, btn_count))
+
+    def _close_ui_prompt(self):
+        """Dismiss any active Mainsail `action:prompt_*` modal immediately."""
+        self.gcode.respond_raw("// action:prompt_end")
+
+    def _build_temp_presets(self, include_current_hot=True):
+        """Return ordered `(temp_int, label_str)` presets (`220C PLA`, `245C PETG`, `265C ASA`, plus
+        current hotend target or paused print temp when active and distinct)."""
+        presets = []
+        seen = set()
+        if include_current_hot and self.heater is not None:
+            min_ext = float(getattr(self.heater, "min_extrude_temp", 170.0))
+            cur_target = float(getattr(self.heater, "target_temp", 0.0) or 0.0)
+            active_t = self._resolve_active_extrude_temp(cur_target) if (cur_target >= min_ext or (self.Paused and self.saved_pause_extruder_temp >= min_ext)) else 0.0
+            if active_t >= min_ext:
+                t_int = int(round(active_t))
+                if t_int not in (220, 245, 265):
+                    tag = "%dC Paused" % (t_int,) if (self.Paused and self.saved_pause_extruder_temp >= min_ext) else "%dC Current" % (t_int,)
+                    presets.append((t_int, tag))
+                    seen.add(t_int)
+        for t_int, label in ((220, "220C PLA"), (245, "245C PETG"), (265, "265C ASA")):
+            if t_int not in seen:
+                presets.append((t_int, label))
+                seen.add(t_int)
+        return presets
+
+    def _format_last_temp_note(self):
+        if self.last_loaded_temp >= 170.0:
+            return "%.0fC" % (self.last_loaded_temp,)
+        return "unrecorded"
+
+    def _open_unknown_state_prompt(self, clicked_tool=None):
+        """Open the `UNKNOWN` toolhead certainty warning modal offering Safe Lockstep Unload & Re-Park."""
+        last_note = self._format_last_temp_note()
+        clicked_prefix = ("Clicked T%d (Feeder %d), but " % (clicked_tool - 1, clicked_tool)) if clicked_tool else ""
+        text_lines = [
+            "%stoolhead_filament_sensor is TRIGGERED while the active ROME lane (1..%d) is UNKNOWN (rome_last_loaded_temp: %s)."
+            % (clicked_prefix, self.tool_count, last_note),
+            "Single-lane moves are blocked to prevent 4-into-1 splitter jams. Choose Safe Lockstep Unload & Re-Park to clear the hotend and re-park all present feeders at -%.0f mm:"
+            % (self.toolhead_sensor_to_bowden_cache_mm,),
+        ]
+        unload_btns = []
+        if self.last_loaded_temp >= 170.0 and int(round(self.last_loaded_temp)) not in (220, 245, 265):
+            lt = int(round(self.last_loaded_temp))
+            unload_btns.append(
+                ("Safe Lockstep Unload & Re-Park (%dC Last)" % (lt,), "_ROME_UI_EXEC ACTION=LOCKSTEP_UNLOAD TEMP=%d" % (lt,), "error")
+            )
+        for t_int, _ in ((220, "220C"), (245, "245C"), (265, "265C")):
+            unload_btns.append(
+                ("Safe Lockstep Unload & Re-Park (%dC)" % (t_int,), "_ROME_UI_EXEC ACTION=LOCKSTEP_UNLOAD TEMP=%d" % (t_int,), "error")
+            )
+        util_btns = [
+            ("Unsync Motors Only", "_ROME_UI_EXEC ACTION=UNSYNC_ONLY", "warning"),
+        ]
+        self._emit_ui_prompt(
+            title="WARNING: Unknown Filament in Toolhead",
+            text_lines=text_lines,
+            button_groups=[unload_btns, util_btns],
+            footer_buttons=[("Cancel", "ROME_UI_CLOSE_PROMPT", "secondary")],
+        )
+
+    def cmd_ROME_UI_CLICK_TOOL(self, param):
+        """G-code `ROME_UI_CLICK_TOOL TOOL=1..4`: handle clicking `T0..T3` in Mainsail.
+        Silent no-op while `START_PRINT.is_printing_gcode` is True or printer is actively printing;
+        otherwise opens a context-aware Mainsail confirmation modal based on 3-state certainty."""
+        if self._is_printing_gcode_active() or self.get_print_state() == "printing":
+            return
+
+        tool = param.get_int("TOOL", None)
+        if not self.validate_tool_index(tool, context="ROME_UI_CLICK_TOOL"):
+            return
+
+        self.refresh_ui_tool_status(reason="ui_click_precheck")
+        certainty = self.get_filament_certainty_state()
+        present = self.feeder_filament_present(tool)
+        lane_label = "T%d" % (tool - 1,)
+        last_note = self._format_last_temp_note()
+
+        self._dbg_ui(
+            32,
+            "UI click on %s (Feeder %d): certainty=%s | feeder_present=%s | selected=%d | last_loaded_temp=%s"
+            % (lane_label, tool, certainty, present, self.Selected_Filament, last_note),
+        )
+
+        if certainty == "UNKNOWN":
+            self._open_unknown_state_prompt(clicked_tool=tool)
+            return
+
+        if certainty == "EMPTY":
+            if present:
+                load_btns = [
+                    ("Load Feeder %d (%s)" % (tool, lbl), "_ROME_UI_EXEC ACTION=LOAD TOOL=%d TEMP=%d" % (tool, t_int), "primary")
+                    for (t_int, lbl) in self._build_temp_presets(include_current_hot=True)
+                ]
+                groups = [load_btns]
+                if not self.is_printer_paused():
+                    groups.append([
+                        ("Cold Bowden Test", "_ROME_UI_EXEC ACTION=BOWDEN_TEST TOOL=%d" % (tool,), "info"),
+                        ("Eject Spool", "_ROME_UI_EXEC ACTION=EJECT TOOL=%d" % (tool,), "warning"),
+                    ])
+                self._emit_ui_prompt(
+                    title="ROME Feeder %d (%s) — Ready to Load" % (tool, lane_label),
+                    text_lines=[
+                        "Toolhead sensor is clear and rear sensor F%d detects filament." % (tool,),
+                        "Confirm loading Feeder %d into the nozzle, or run a spool/bowden utility:" % (tool,),
+                    ],
+                    button_groups=groups,
+                    footer_buttons=[("Cancel", "ROME_UI_CLOSE_PROMPT", "secondary")],
+                )
+            else:
+                self._emit_ui_prompt(
+                    title="ROME Feeder %d (%s) — Rear Sensor Empty" % (tool, lane_label),
+                    text_lines=[
+                        "Rear filament sensor F%d is currently empty (toolhead sensor is clear)." % (tool,),
+                        "Push filament into Feeder %d (auto-prefeeds on switch trigger) or click Insert / Grab Spool to pull filament into F%d:" % (tool, tool),
+                    ],
+                    button_groups=[[
+                        ("Insert / Grab Spool", "ROME_INSERT_FILAMENT TOOL=%d" % (tool,), "primary"),
+                    ]],
+                    footer_buttons=[("Close", "ROME_UI_CLOSE_PROMPT", "secondary")],
+                )
+            return
+
+        # certainty == "KNOWN"
+        active_k = int(self.Selected_Filament)
+        if tool == active_k:
+            unload_btns = []
+            if self.Paused and self.saved_pause_extruder_temp >= 170.0 and int(round(self.saved_pause_extruder_temp)) not in (220, 245, 265):
+                pt = int(round(self.saved_pause_extruder_temp))
+                unload_btns.append(
+                    ("Unload Feeder %d to Splitter (%dC Paused)" % (tool, pt), "_ROME_UI_EXEC ACTION=UNLOAD TOOL=%d TEMP=%d" % (tool, pt), "warning")
+                )
+            elif self.last_loaded_temp >= 170.0 and int(round(self.last_loaded_temp)) not in (220, 245, 265):
+                lt = int(round(self.last_loaded_temp))
+                unload_btns.append(
+                    ("Unload Feeder %d to Splitter (%dC Last)" % (tool, lt), "_ROME_UI_EXEC ACTION=UNLOAD TOOL=%d TEMP=%d" % (tool, lt), "warning")
+                )
+            for t_int in (220, 245, 265):
+                unload_btns.append(
+                    ("Unload Feeder %d to Splitter (%dC)" % (tool, t_int), "_ROME_UI_EXEC ACTION=UNLOAD TOOL=%d TEMP=%d" % (tool, t_int), "warning")
+                )
+            self._emit_ui_prompt(
+                title="ROME Feeder %d (%s) — Active in Nozzle" % (tool, lane_label),
+                text_lines=[
+                    "Feeder %d (%s) is currently loaded in the toolhead (rome_last_loaded_temp: %s)." % (tool, lane_label, last_note),
+                    "Confirm unloading Feeder %d back to the 4-into-1 splitter (-%.0f mm):" % (tool, self.toolhead_sensor_to_bowden_cache_mm),
+                ],
+                button_groups=[unload_btns],
+                footer_buttons=[("Cancel", "ROME_UI_CLOSE_PROMPT", "secondary")],
+            )
+            return
+
+        # KNOWN + clicked another lane `tool != active_k`
+        if present:
+            unload_floor = int(round(self.last_loaded_temp)) if self.last_loaded_temp >= 170.0 else 0
+            floor_desc = ("max(chosen_temp, %dC)" % (unload_floor,)) if unload_floor > 0 else "chosen_temp"
+            swap_btns = [
+                ("Swap Feeder %d -> Feeder %d (%dC)" % (active_k, tool, t_int), "_ROME_UI_EXEC ACTION=SWAP TOOL=%d TEMP=%d" % (tool, t_int), "primary")
+                for t_int in (220, 245, 265)
+            ]
+            self._emit_ui_prompt(
+                title="Swap Feeder %d (T%d) -> Feeder %d (%s)" % (active_k, active_k - 1, tool, lane_label),
+                text_lines=[
+                    "Feeder %d is currently loaded (rome_last_loaded_temp: %s) and rear sensor F%d is ready." % (active_k, last_note, tool),
+                    "Unloads Feeder %d at %s first, then loads Feeder %d at your chosen temperature:" % (active_k, floor_desc, tool),
+                ],
+                button_groups=[swap_btns],
+                footer_buttons=[("Cancel", "ROME_UI_CLOSE_PROMPT", "secondary")],
+            )
+        else:
+            self._emit_ui_prompt(
+                title="ROME Feeder %d (%s) — Rear Sensor Empty" % (tool, lane_label),
+                text_lines=[
+                    "Feeder %d (T%d) is currently loaded in the nozzle, and rear sensor F%d is empty." % (active_k, active_k - 1, tool),
+                    "Insert filament into Feeder %d first before swapping, or click T%d to unload Feeder %d." % (tool, active_k - 1, active_k),
+                ],
+                button_groups=[[
+                    ("Insert / Grab Spool F%d" % (tool,), "ROME_INSERT_FILAMENT TOOL=%d" % (tool,), "info"),
+                ]],
+                footer_buttons=[("Close", "ROME_UI_CLOSE_PROMPT", "secondary")],
+            )
+
+    def cmd_ROME_UI_LOAD_PROMPT(self, param):
+        """G-code `ROME_UI_LOAD_PROMPT`: open Extruder panel `Load Filament` feeder chooser modal."""
+        if self._is_printing_gcode_active() or self.get_print_state() == "printing":
+            return
+        self.refresh_ui_tool_status(reason="ui_load_prompt")
+        certainty = self.get_filament_certainty_state()
+        if certainty == "UNKNOWN":
+            self._open_unknown_state_prompt()
+            return
+
+        feeder_btns = []
+        for idx in range(1, self.tool_count + 1):
+            present = self.feeder_filament_present(idx)
+            is_act = (certainty == "KNOWN" and self.Selected_Filament == idx)
+            if is_act:
+                tag = "ACTIVE"
+                col = "info"
+            elif present:
+                tag = "READY"
+                col = "primary"
+            else:
+                tag = "empty"
+                col = "secondary"
+            feeder_btns.append(
+                ("T%d / Feeder %d [%s]" % (idx - 1, idx, tag), "ROME_UI_CLICK_TOOL TOOL=%d" % (idx,), col)
+            )
+
+        paused_note = (
+            "Paused print target %.0fC will be preserved automatically." % (self.saved_pause_extruder_temp,)
+            if (self.Paused and self.saved_pause_extruder_temp > 0)
+            else "Select a ROME feeder lane (T0..T3) to load, swap, or pre-feed:"
+        )
+        self._emit_ui_prompt(
+            title="ROME 4-Feeder Load / Swap Selector",
+            text_lines=[
+                "Toolhead certainty: %s (last loaded temp: %s)." % (certainty, self._format_last_temp_note()),
+                paused_note,
+            ],
+            button_groups=[feeder_btns],
+            footer_buttons=[("Cancel", "ROME_UI_CLOSE_PROMPT", "secondary")],
+        )
+
+    def cmd_ROME_UI_UNLOAD_PROMPT(self, param):
+        """G-code `ROME_UI_UNLOAD_PROMPT`: open Extruder panel `Unload Filament` confirmation modal."""
+        if self._is_printing_gcode_active() or self.get_print_state() == "printing":
+            return
+        self.refresh_ui_tool_status(reason="ui_unload_prompt")
+        certainty = self.get_filament_certainty_state()
+        if certainty == "UNKNOWN":
+            self._open_unknown_state_prompt()
+            return
+        if certainty == "EMPTY":
+            self._emit_ui_prompt(
+                title="Toolhead Already Empty",
+                text_lines=["toolhead_filament_sensor is already clear — no filament is loaded in the hotend."],
+                button_groups=[],
+                footer_buttons=[("Close", "ROME_UI_CLOSE_PROMPT", "secondary")],
+            )
+            return
+        # KNOWN -> delegate directly to active tool's unload confirmation modal
+        self.cmd_ROME_UI_CLICK_TOOL(
+            type(" InlineParam", (), {"get_int": lambda _s, k, default=None, **kw: int(self.Selected_Filament)})()
+        )
+
+    def cmd_ROME_UI_CLOSE_PROMPT(self, param):
+        """G-code `ROME_UI_CLOSE_PROMPT`: close active Mainsail confirmation modal."""
+        self._close_ui_prompt()
+        self._dbg_ui(34, "Closed Mainsail ROME confirmation prompt (no action)")
+
+    def _exec_ui_swap_tool(self, target_tool, chosen_temp):
+        """Unload active Feeder K at `max(chosen_temp, rome_last_loaded_temp)` (respecting paused print temp),
+        then load target Feeder N at `chosen_temp`."""
+        prev_k = int(self.Selected_Filament)
+        unload_temp = self._resolve_active_extrude_temp(max(float(chosen_temp), float(self.last_loaded_temp)))
+        load_temp = self._resolve_active_extrude_temp(float(chosen_temp))
+
+        self._dbg_ui(
+            35,
+            "Executing UI swap Feeder %d -> Feeder %d (unload_temp=%.1fC, load_temp=%.1fC, last_loaded=%.1fC)"
+            % (prev_k, target_tool, unload_temp, load_temp, self.last_loaded_temp),
+        )
+
+        self.cmd_origin = "gcode"
+        self.extruder_set_temperature(unload_temp, True)
+        if self.toolhead_filament_sensor_triggered():
+            if not self.unload_tool(target_tool, False):
+                self.report_error("Swap aborted: failed unloading Feeder %d at %.0fC." % (prev_k, unload_temp))
+                self.refresh_ui_tool_status(reason="swap_unload_failed", force=True)
+                return False
+
+        self.extruder_set_temperature(load_temp, True)
+        if not self.load_tool(target_tool, int(round(load_temp)), True):
+            self.gcode.run_script_from_command("_EXTRUDER_ERROR EXTRUDER=" + str(target_tool))
+            self.report_error("Swap failed while loading Feeder %d at %.0fC." % (target_tool, load_temp))
+            self.refresh_ui_tool_status(reason="swap_load_failed", force=True)
+            return False
+
+        self.refresh_ui_tool_status(reason="swap_complete", force=True)
+        return True
+
+    def cmd_ROME_UI_EXEC(self, param):
+        """G-code `_ROME_UI_EXEC ACTION=... [TOOL=1..4] [TEMP=...]`: closes active Mainsail prompt first
+        with `// action:prompt_end`, then executes the confirmed ROME operation."""
+        self._close_ui_prompt()
+        action = str(param.get("ACTION", "")).strip().upper()
+        tool = param.get_int("TOOL", 0)
+        temp = param.get_int("TEMP", -1)
+
+        self._dbg_ui(34, "Confirmed UI prompt action='%s' (tool=%d, temp=%d)" % (action, tool, temp))
+
+        if self._is_printing_gcode_active() or self.get_print_state() == "printing":
+            self.report_error("Ignored UI prompt action '%s' because print motion is now active." % (action,))
+            return
+
+        if action == "LOAD":
+            if not self.validate_tool_index(tool, context="_ROME_UI_EXEC:LOAD"):
+                return
+            eff_temp = int(round(self._resolve_active_extrude_temp(temp if temp > 0 else 220.0)))
+            self.cmd_origin = "gcode"
+            self.extruder_set_temperature(eff_temp, True)
+            if not self.load_tool(tool, eff_temp, True):
+                self.gcode.run_script_from_command("_EXTRUDER_ERROR EXTRUDER=" + str(tool))
+                self.report_error("UI Load failed for Feeder %d." % (tool,))
+            self.refresh_ui_tool_status(reason="ui_exec_load", force=True)
+
+        elif action == "UNLOAD":
+            eff_temp = int(round(self._resolve_active_extrude_temp(temp if temp > 0 else max(220.0, self.last_loaded_temp))))
+            self.cmd_origin = "gcode"
+            if not self.unload_all(temp=eff_temp):
+                self.report_error("UI Unload did not clear toolhead_filament_sensor cleanly.")
+            self.refresh_ui_tool_status(reason="ui_exec_unload", force=True)
+
+        elif action == "SWAP":
+            if not self.validate_tool_index(tool, context="_ROME_UI_EXEC:SWAP"):
+                return
+            chosen_t = temp if temp > 0 else 220
+            self._exec_ui_swap_tool(target_tool=tool, chosen_temp=chosen_t)
+
+        elif action == "EJECT":
+            if not self.validate_tool_index(tool, context="_ROME_UI_EXEC:EJECT"):
+                return
+            if self.get_filament_certainty_state() == "UNKNOWN":
+                self.report_error("Cannot eject single Feeder %d while toolhead holds an UNKNOWN lane. Run Safe Lockstep Unload first." % (tool,))
+                return
+            self.eject_filament(tool)
+            self.refresh_ui_tool_status(reason="ui_exec_eject", force=True)
+
+        elif action == "BOWDEN_TEST":
+            if not self.validate_tool_index(tool, context="_ROME_UI_EXEC:BOWDEN_TEST"):
+                return
+            self.cmd_ROME_BOWDEN_TEST(param)
+            self.refresh_ui_tool_status(reason="ui_exec_bowden_test", force=True)
+
+        elif action == "LOCKSTEP_UNLOAD":
+            eff_temp = temp if temp > 0 else int(round(max(220.0, self.last_loaded_temp)))
+            self.cmd_origin = "gcode"
+            if not self.unload_all(temp=eff_temp):
+                self.report_error("Safe Lockstep Unload & Re-Park failed to clear toolhead_filament_sensor.")
+            self.refresh_ui_tool_status(reason="ui_exec_lockstep_unload", force=True)
+
+        elif action == "UNSYNC_ONLY":
+            self.select_tool(0)
+            self.Selected_Filament = -1
+            self.refresh_ui_tool_status(reason="ui_exec_unsync_only", force=True)
+            self.gcode.respond_info("ROME: Unsynced all 4 rear feeder motors (SELECT_TOOL TOOL=0).")
+
+        else:
+            self.report_error("Unknown _ROME_UI_EXEC ACTION='%s'." % (action,))
+
+    def cmd_ROME_INSERT_FILAMENT(self, param):
+        """G-code `ROME_INSERT_FILAMENT TOOL=1..4`: close prompt, pull 30 mm into rear feeder `rome_extruder_N`
+        via cold `FORCE_MOVE` if `feeder_N_filament_sensor` is not triggered yet, and run bowden pre-feed."""
+        self._close_ui_prompt()
+        tool = param.get_int("TOOL", None)
+        if not self.validate_tool_index(tool, context="ROME_INSERT_FILAMENT"):
+            return
+        if self._is_printing_gcode_active() or self.get_print_state() == "printing":
+            self.report_error("ROME_INSERT_FILAMENT cannot run while print motion is active.")
+            return
+        if self.get_filament_certainty_state() == "UNKNOWN":
+            self.report_error("Toolhead holds an UNKNOWN filament lane; clear toolhead via ROME_UNLOAD_ALL before inserting.")
+            return
+
+        if not self.feeder_filament_present(tool):
+            self.select_tool(0)
+            stepper_id = '"extruder_stepper rome_extruder_%d"' % (tool,)
+            for _ in range(6):
+                self.gcode.run_script_from_command(
+                    "FORCE_MOVE STEPPER=%s DISTANCE=5.000 VELOCITY=10 ACCEL=300\nM400" % (stepper_id,)
+                )
+                if self.feeder_filament_present(tool):
+                    break
+
+        if not self.feeder_filament_present(tool):
+            self.report_error(
+                "Feeder %d sensor (F%d) still does not detect filament after 30 mm grab move. Push filament past feeder gears and retry."
+                % (tool, tool)
+            )
+            self.refresh_ui_tool_status(reason="insert_grab_empty", force=True)
+            return
+
+        auto_resume = self.filament_insert(tool)
+        self.refresh_ui_tool_status(reason="insert_filament_complete", force=True)
+        if auto_resume:
+            self.gcode.run_script_from_command("_AUTOLOAD_RESUME_AFTER_INSERT TOOL=" + str(tool))
+
+    def cmd_ROME_UI_DEBUG(self, param):
+        """G-code `ROME_UI_DEBUG [ENABLE=0|1]`: toggle or query `[ROME-DBG-30..36]` UI certainty logging."""
+        raw = param.get("ENABLE", None)
+        if raw is not None:
+            self.debug_ui = str(raw).strip().lower() not in ("0", "false", "no", "off")
+        self.gcode.respond_info("ROME_UI_DEBUG: debug_ui=%s" % (self.debug_ui,))
+
+    def cmd_ROME_UI_STATUS(self, param):
+        """G-code `ROME_UI_STATUS`: inspect 3-state filament certainty, sensor flags, and live `T0..T3` variables."""
+        self.refresh_ui_tool_status(reason="ROME_UI_STATUS")
+        certainty, lanes = self.compute_t_macro_visuals()
+        th_trig = self.toolhead_filament_sensor_triggered() if self.toolhead_filament_sensor else None
+        f_parts = [
+            "F%d=%s" % (idx, self.feeder_filament_present(idx))
+            for idx in range(1, self.tool_count + 1)
+        ]
+        t_parts = []
+        for m_name, calc_act, calc_col in lanes:
+            m_obj = self.printer.lookup_object("gcode_macro " + m_name, None)
+            if m_obj is not None and isinstance(getattr(m_obj, "variables", None), dict):
+                v_act = m_obj.variables.get("active")
+                v_col = m_obj.variables.get("color")
+                t_parts.append("%s(active=%s, color='%s')" % (m_name, v_act, v_col))
+            else:
+                t_parts.append("%s(calc_active=%s, calc_color='%s')" % (m_name, calc_act, calc_col))
+        lines = [
+            "=== ROME_UI_STATUS ===",
+            "certainty=%s | selected_filament=%d | synced_feeders=%s | is_printing_gcode=%s | debug_ui=%s"
+            % (certainty, self.Selected_Filament, sorted(self._synced_feeders), self._is_printing_gcode_active(), self.debug_ui),
+            "last_loaded_temp=%.1fC | toolhead_sensor=%s | rear_feeders=[%s]"
+            % (self.last_loaded_temp, th_trig, ", ".join(f_parts)),
+            "T0..T3=[%s]" % (", ".join(t_parts),),
+        ]
+        self.gcode.respond_info("\n".join(lines))
+
     def get_status(self, eventtime):
         """Return live ROME internal state for Klipper Jinja (`printer.rome`) and Moonraker subscriptions.
         Expected machine state: Any (O(1) lock-free status dictionary).
         Parameters: eventtime (float monotonic reactor timestamp).
         Side effects: None."""
+        certainty, lanes = self.compute_t_macro_visuals()
         return {
+            "certainty": certainty,
             "homed": bool(self.Homed),
             "paused": bool(self.Paused),
             "selected_filament": int(self.Selected_Filament),
+            "synced_feeders": sorted(self._synced_feeders),
             "tool_count": int(self.tool_count),
             "rome_setup": int(self.rome_setup),
             "mode": str(self.mode),
@@ -238,6 +831,7 @@ class ROME:
             "filament_changes": int(self.Filament_Changes),
             "ooze_ex_active": bool(self.is_ooze_ex_active()),
             "armed_by_rome_start_print": bool(self._armed_by_rome_start_print),
+            "t_macros": {m_name: {"active": act, "color": col} for (m_name, act, col) in lanes},
             "debug": {
                 "state": bool(DEBUG_STATE),
                 "accel": bool(DEBUG_ACCEL),
@@ -245,6 +839,7 @@ class ROME:
                 "load": bool(DEBUG_LOAD),
                 "sync": bool(DEBUG_SYNC),
                 "runout": bool(DEBUG_RUNOUT),
+                "ui": bool(self.debug_ui),
             },
         }
 
@@ -429,6 +1024,7 @@ class ROME:
                 "[ROME-DBG-01] Reset per-print state (origin=%s, cancel=%s, homed=%s, infinite_spool=%s)"
                 % (origin, cancel, self.Homed, self.infinite_spool)
             )
+        self.refresh_ui_tool_status(reason="reset_print_state:" + str(origin), force=True)
 
     def configure_wipe_tower_from_params(self, param, allow_short_aliases=False, preserve_existing=False):
         """Parse optional slicer wipe-tower and mode parameters from ROME_START_PRINT / ROME_INIT_PRINT.
@@ -693,6 +1289,14 @@ class ROME:
         self.gcode.register_command('ROME_RESUME', self.cmd_ROME_RESUME, desc=("Clear ROME pause state and resume print via RatOS RESUME"))
         self.gcode.register_command('ROME_STATUS', self.cmd_ROME_STATUS, desc=("Display current ROME internal state and sensor status"))
         self.gcode.register_command('_ROME_BOWDEN_TEST', self.cmd_ROME_BOWDEN_TEST, desc=("Cold-test ROME feeder bowden travel to toolhead_filament_sensor and re-park at hub"))
+        self.gcode.register_command('ROME_UI_CLICK_TOOL', self.cmd_ROME_UI_CLICK_TOOL, desc=("Open ROME feeder confirmation popup on idle T0..T3 click (no-op while printing)"))
+        self.gcode.register_command('ROME_UI_LOAD_PROMPT', self.cmd_ROME_UI_LOAD_PROMPT, desc=("Open ROME 4-feeder load/swap confirmation modal from Extruder panel"))
+        self.gcode.register_command('ROME_UI_UNLOAD_PROMPT', self.cmd_ROME_UI_UNLOAD_PROMPT, desc=("Open ROME unload confirmation modal from Extruder panel"))
+        self.gcode.register_command('ROME_UI_CLOSE_PROMPT', self.cmd_ROME_UI_CLOSE_PROMPT, desc=("Dismiss active Mainsail ROME confirmation modal"))
+        self.gcode.register_command('_ROME_UI_EXEC', self.cmd_ROME_UI_EXEC, desc=("Execute confirmed ROME UI modal action after closing prompt"))
+        self.gcode.register_command('ROME_INSERT_FILAMENT', self.cmd_ROME_INSERT_FILAMENT, desc=("Grab newly inserted spool at rear feeder and pre-feed reverse bowden"))
+        self.gcode.register_command('ROME_UI_DEBUG', self.cmd_ROME_UI_DEBUG, desc=("Toggle or inspect [ROME-DBG-30..36] UI certainty logging (ENABLE=0|1)"))
+        self.gcode.register_command('ROME_UI_STATUS', self.cmd_ROME_UI_STATUS, desc=("Inspect 3-state ROME filament certainty and live T0..T3 variables"))
 
     def cmd_SELECT_TOOL(self, param):
         """G-code SELECT_TOOL: sync specified feeder (1..tool_count), 0 (unselect all), or -1 (all, requires ALL=1)."""
@@ -760,7 +1364,14 @@ class ROME:
         tool = param.get_int('TOOL', None)
         if not self.validate_tool_index(tool, context="EJECT_TOOL"):
             return
+        if self.get_filament_certainty_state() == "UNKNOWN":
+            self.report_error(
+                "[EJECT_TOOL] Toolhead holds an UNKNOWN filament lane; run ROME_UNLOAD_ALL first before ejecting feeder %d."
+                % (tool,)
+            )
+            return
         self.eject_filament(tool)
+        self.refresh_ui_tool_status(reason="cmd_EJECT_TOOL")
 
     def cmd_HOME_ROME(self, param):
         """G-code HOME_ROME: verify toolhead is clear (unloading if needed) and mark ROME homed."""
@@ -896,8 +1507,8 @@ class ROME:
                 f_states.append("F%d=unregistered" % (idx,))
         lines = [
             "=== ROME_STATUS ===",
-            "print_state=%s | homed=%s | paused=%s | selected_filament=%s | tool_count=%d | rome_setup=%d"
-            % (self.get_print_state(), self.Homed, self.Paused, self.Selected_Filament, self.tool_count, self.rome_setup),
+            "print_state=%s | certainty=%s | homed=%s | paused=%s | selected_filament=%s | tool_count=%d | rome_setup=%d"
+            % (self.get_print_state(), self.get_filament_certainty_state(), self.Homed, self.Paused, self.Selected_Filament, self.tool_count, self.rome_setup),
             "mode=%s | cmd_origin=%s | armed_by_rome_start_print=%s | filament_changes=%d | infinite_spool=%s | runout_detected=%s"
             % (self.mode, self.cmd_origin, self._armed_by_rome_start_print, self.Filament_Changes, self.infinite_spool, self.runout_detected),
             "heater_timed_out=%s | saved_pause_extruder_temp=%.1f | last_loaded_temp=%.1f | configured_idle_timeout=%d"
@@ -912,8 +1523,8 @@ class ROME:
             % (self.wipe_tower_acceleration, self.prev_max_accel, self.exchange_old_position),
             "filament_cache=%s | toolhead_sensor=%s | feeders=[%s]"
             % (self.Filament_Cache, th_trig, ", ".join(f_states)),
-            "debug_flags=(state=%s, accel=%s, ooze_ex=%s, load=%s, sync=%s, runout=%s)"
-            % (DEBUG_STATE, DEBUG_ACCEL, DEBUG_OOZE_EX, DEBUG_LOAD, DEBUG_SYNC, DEBUG_RUNOUT),
+            "debug_flags=(state=%s, accel=%s, ooze_ex=%s, load=%s, sync=%s, runout=%s, ui=%s)"
+            % (DEBUG_STATE, DEBUG_ACCEL, DEBUG_OOZE_EX, DEBUG_LOAD, DEBUG_SYNC, DEBUG_RUNOUT, self.debug_ui),
         ]
         self.gcode.respond_info("\n".join(lines))
 
@@ -1110,8 +1721,113 @@ class ROME:
             return False
         return True
 
+    def _unload_all_unknown_lockstep_and_repark(self):
+        """Safely clear an UNKNOWN loaded lane from the hotend/toolhead in lockstep (`select_tool(-1)`
+        during retraction ONLY so parked feeders never advance into the 4-into-1 throat and the active
+        unknown lane never buckles against stationary rear gears), then unsync and individually re-park
+        every populated feeder (`1..tool_count`) cold via `FORCE_MOVE` to `-toolhead_sensor_to_bowden_cache_mm`."""
+        unload_dist = (
+            float(self.toolhead_sensor_to_bowden_cache_mm)
+            if self.rome_setup == 0
+            else float(self.toolhead_sensor_to_bowden_parking_mm)
+        )
+        self._dbg_ui(
+            36,
+            "Starting UNKNOWN-lane Safe Lockstep Unload & Re-Park across feeders 1..%d (park=%.1fmm)"
+            % (self.tool_count, unload_dist),
+        )
+
+        # 1. Sync rear feeders in lockstep for retraction out of meltzone, toolhead gears, and sensor
+        self.select_tool(-1)
+        try:
+            if self.mode != "slicer":
+                if not self.unload_filament_from_nozzle_to_parking_position():
+                    return False
+            if not self.unload_filament_from_parking_position_to_toolhead_sensor():
+                return False
+            self.gcode.run_script_from_command("G92 E0")
+            self.gcode.run_script_from_command(
+                "G0 E-%.3f F%d\nM400" % (unload_dist, int(round(self.filament_homing_speed_mms * 60)))
+            )
+            # Bounded extra lockstep pull if tip slipped slightly before clearing sensor
+            for _ in range(12):
+                if not self.toolhead_filament_sensor_triggered():
+                    break
+                self.gcode.run_script_from_command(
+                    "G92 E0\nG0 E-5.000 F%d\nM400" % (int(round(self.filament_homing_speed_mms * 60)),)
+                )
+        finally:
+            self.select_tool(0)
+
+        if self.toolhead_filament_sensor_triggered():
+            self.report_error(
+                "Safe Lockstep Unload could not clear toolhead_filament_sensor across feeders 1..%d."
+                % (self.tool_count,)
+            )
+            return False
+
+        # 2. Individually advance each populated feeder cold via FORCE_MOVE to touch toolhead_filament_sensor
+        #    and re-park cleanly at -toolhead_sensor_to_bowden_cache_mm (-15 mm).
+        if self.rome_setup == 0:
+            park_mm = float(self.toolhead_sensor_to_bowden_cache_mm)
+            max_repark_mm = float(
+                self.extruder_gear_to_parking_position_mm
+                + self.toolhead_sensor_to_extruder_gear_mm
+                + park_mm
+                + 95.0
+            )
+            reparked = []
+            for f_idx in range(1, self.tool_count + 1):
+                if not self.feeder_filament_present(f_idx):
+                    continue
+                stepper_id = '"extruder_stepper rome_extruder_%d"' % (f_idx,)
+                advanced = 0.0
+                hit_sensor = False
+                while advanced + 1e-6 < max_repark_mm:
+                    step = min(5.0, max_repark_mm - advanced)
+                    self.gcode.run_script_from_command(
+                        "FORCE_MOVE STEPPER=%s DISTANCE=%.3f VELOCITY=30 ACCEL=500\nM400" % (stepper_id, step)
+                    )
+                    advanced += step
+                    if self.toolhead_filament_sensor_triggered():
+                        hit_sensor = True
+                        break
+                if not hit_sensor:
+                    if advanced > 0.0:
+                        self.gcode.run_script_from_command(
+                            "FORCE_MOVE STEPPER=%s DISTANCE=-%.3f VELOCITY=30 ACCEL=500\nM400" % (stepper_id, advanced)
+                        )
+                    continue
+
+                for _ in range(25):
+                    if not self.toolhead_filament_sensor_triggered():
+                        break
+                    self.gcode.run_script_from_command(
+                        "FORCE_MOVE STEPPER=%s DISTANCE=-1.000 VELOCITY=15 ACCEL=500\nM400" % (stepper_id,)
+                    )
+                if self.toolhead_filament_sensor_triggered():
+                    self.report_error(
+                        "Feeder %d stayed triggered at toolhead_filament_sensor during re-park! Check splitter."
+                        % (f_idx,)
+                    )
+                    return False
+
+                self.gcode.run_script_from_command(
+                    "FORCE_MOVE STEPPER=%s DISTANCE=-%.3f VELOCITY=25 ACCEL=500\nM400" % (stepper_id, park_mm)
+                )
+                self.uncache_filament(f_idx)
+                reparked.append(f_idx)
+
+            self._dbg_ui(
+                36,
+                "Completed UNKNOWN-lane Lockstep Unload & Re-Park (re-parked feeders=%s at -%.1fmm)"
+                % (reparked, park_mm),
+            )
+
+        return True
+
     def unload_all(self, temp=-1):
-        """Unload any loaded toolhead filament and uncache feeders 1..tool_count sequentially (never select_tool(-1))."""
+        """Unload any loaded toolhead filament and re-park/uncache feeders 1..tool_count safely."""
         if DEBUG_LOAD:
             self.gcode.respond_info(
                 "[ROME-DBG-13] unload_all started (selected_filament=%s, temp=%s)" % (self.Selected_Filament, temp)
@@ -1120,9 +1836,14 @@ class ROME:
         if temp > 0:
             self.extruder_set_temperature(temp, True)
         else:
-            unload_temp = self._resolve_active_extrude_temp(self.heater.min_extrude_temp + 25)
+            default_floor = max(float(self.heater.min_extrude_temp + 25), float(self.last_loaded_temp))
+            unload_temp = self._resolve_active_extrude_temp(default_floor)
             cur_target = float(getattr(self.heater, 'target_temp', 0.0) or 0.0) if self.heater is not None else 0.0
-            if not self.extruder_can_extrude() or (self.Paused and self.saved_pause_extruder_temp > 0.0 and cur_target < unload_temp):
+            if (
+                not self.extruder_can_extrude()
+                or (self.Paused and self.saved_pause_extruder_temp > 0.0 and cur_target < unload_temp)
+                or (self.last_loaded_temp > 0.0 and cur_target < unload_temp and self.toolhead_filament_sensor_triggered())
+            ):
                 if DEBUG_LOAD:
                     self.respond("Hotend too cold!")
                 self.extruder_set_temperature(unload_temp, True)
@@ -1133,68 +1854,25 @@ class ROME:
                 self.select_tool(active_tool)
                 if self.mode != "slicer":
                     if not self.unload_filament_from_nozzle_to_parking_position():
+                        self.refresh_ui_tool_status(reason="unload_all_nozzle_fail")
                         return False
                 if not self.unload_filament_from_parking_position_to_toolhead_sensor():
+                    self.refresh_ui_tool_status(reason="unload_all_park_fail")
                     return False
                 if not self.unload_filament_from_toolhead_sensor(-1, False):
+                    self.refresh_ui_tool_status(reason="unload_all_sensor_fail")
                     return False
                 if self.y_filament_sensor_triggered():
                     if not self._clear_y_sensor_bounded(active_tool):
+                        self.refresh_ui_tool_status(reason="unload_all_y_fail")
                         return False
             elif self.Selected_Filament > self.tool_count:
                 if not self._unload_manual_filament_bounded():
+                    self.refresh_ui_tool_status(reason="unload_all_manual_fail")
                     return False
             else:
-                # Active feeder is unknown (e.g. after reboot): retract out of hotend/toolhead gears with
-                # rear feeders unsynced, then test one feeder at a time and restore non-owning feeders.
-                self.select_tool(0)
-                if self.mode != "slicer":
-                    if not self.unload_filament_from_nozzle_to_parking_position():
-                        return False
-                if not self.unload_filament_from_parking_position_to_toolhead_sensor():
-                    return False
-
-                unload_dist = (
-                    self.toolhead_sensor_to_bowden_cache_mm
-                    if self.rome_setup == 0
-                    else self.toolhead_sensor_to_bowden_parking_mm
-                )
-                probe_pull_mm = self.toolhead_sensor_to_extruder_gear_mm + unload_dist
-                present = [f for f in range(1, self.tool_count + 1) if self.feeder_filament_present(f)]
-                absent = [f for f in range(1, self.tool_count + 1) if f not in present]
-                cleared_by = None
-
-                for cand in (present + absent):
-                    if not self.toolhead_filament_sensor_triggered():
-                        cleared_by = cand
-                        break
-                    self.select_tool(cand)
-                    self.gcode.run_script_from_command('G92 E0')
-                    self.gcode.run_script_from_command(
-                        'G0 E-' + str(probe_pull_mm) + ' F' + str(self.filament_homing_speed_mms * 60)
-                    )
-                    self.gcode.run_script_from_command('M400')
-                    if not self.toolhead_filament_sensor_triggered():
-                        cleared_by = cand
-                        self.uncache_filament(cand)
-                        if self.y_filament_sensor_triggered():
-                            if not self._clear_y_sensor_bounded(cand):
-                                return False
-                        break
-                    # Feeder 'cand' did not own the toolhead tail; restore its parked bowden position
-                    # with the main toolhead extruder unsynced so parked filament has zero net shift.
-                    try:
-                        self.unsync_main_extruder()
-                        self.gcode.run_script_from_command('G92 E0')
-                        self.gcode.run_script_from_command(
-                            'G0 E' + str(probe_pull_mm) + ' F' + str(self.filament_homing_speed_mms * 60)
-                        )
-                        self.gcode.run_script_from_command('M400')
-                    finally:
-                        self.resync_main_extruder()
-
-                if self.toolhead_filament_sensor_triggered() or cleared_by is None:
-                    self.report_error("unload_all could not clear toolhead filament sensor across feeders 1..%d." % (self.tool_count,))
+                if not self._unload_all_unknown_lockstep_and_repark():
+                    self.refresh_ui_tool_status(reason="unload_all_unknown_fail")
                     return False
 
         if self.use_filament_caching:
@@ -1202,6 +1880,7 @@ class ROME:
 
         self.select_tool(0)
         self.Selected_Filament = -1
+        self.refresh_ui_tool_status(reason="unload_all_done")
         return True
 
     # -----------------------------------------------------------------------------------------------------------------------------
@@ -1228,6 +1907,7 @@ class ROME:
         # success
         self.Homed = True
         self.Selected_Filament = -1
+        self.refresh_ui_tool_status(reason="home_rome")
         
         return True
 
@@ -1530,20 +2210,25 @@ class ROME:
             self.respond("&&&&&&& change_tool : " + str(tool + 1))
         self.cmd_origin = "rome"
 
-        # change tool
-        self.before_change()
+        self._suppress_ui_log = True
+        try:
+            # change tool
+            self.before_change()
 
-        if DEBUG_LOAD:
-            self.respond("PRE LOAD_TOOL")
+            if DEBUG_LOAD:
+                self.respond("PRE LOAD_TOOL")
 
-        if not self.load_tool(tool + 1, -1, self.use_filament_caching):
-            self._restore_toolchange_gcode_state()
-            self.restore_previous_accel()
-            # send notification
-            self.gcode.run_script_from_command('_EXTRUDER_ERROR EXTRUDER=' + str(tool))
-            return False
+            if not self.load_tool(tool + 1, -1, self.use_filament_caching):
+                self._restore_toolchange_gcode_state()
+                self.restore_previous_accel()
+                # send notification
+                self.gcode.run_script_from_command('_EXTRUDER_ERROR EXTRUDER=' + str(tool))
+                return False
 
-        self.after_change()
+            self.after_change()
+        finally:
+            self._suppress_ui_log = False
+            self.refresh_ui_tool_status(reason="change_tool:T%d" % (tool,))
 
         self.Filament_Changes = self.Filament_Changes + 1
         if DEBUG_LOAD:
@@ -1693,6 +2378,7 @@ class ROME:
         self.gcode.run_script_from_command('_EXTRUDER_SELECTED EXTRUDER=' + str(tool))
         
         self.gcode.run_script_from_command('M117')
+        self.refresh_ui_tool_status(reason="load_tool:F%d" % (tool,))
 
         return True
 
@@ -1762,7 +2448,13 @@ class ROME:
         #self.respond("&&& UNLOAD_TOOL CCCC") 
         # success
         
+        # Standalone unload (`new_filament <= 0`): unsync rear feeders cleanly so T0..T3 return to green EMPTY
+        if new_filament <= 0:
+            self.select_tool(0)
+            self.Selected_Filament = -1
+
         self.gcode.run_script_from_command('M117')
+        self.refresh_ui_tool_status(reason="unload_tool")
         return True
 
     def before_change(self):
@@ -1856,6 +2548,7 @@ class ROME:
             # Manual filament (>tool_count): keep all rear feeders unsynced while recording selection.
             self.unselect_tool()
             self.Selected_Filament = tool
+            self.refresh_ui_tool_status(reason="select_tool:manual")
             return
         elif not self.validate_tool_index(tool, context="select_tool"):
             return
@@ -1864,6 +2557,7 @@ class ROME:
         self.select_tool_extruder_feeder(tool)
 
         self.Selected_Filament = tool
+        self.refresh_ui_tool_status(reason="select_tool:%d" % (tool,))
 
     def select_tool_extruder_feeder(self, tool):
         """Sync target feeder stepper (1..tool_count) to the main extruder motion queue."""
@@ -1871,6 +2565,7 @@ class ROME:
             for i in range(1, self.tool_count + 1):
                 if tool == i or tool == -1:
                     self.gcode.run_script_from_command('SYNC_EXTRUDER_MOTION EXTRUDER=rome_extruder_' + str(i) + ' MOTION_QUEUE=extruder')
+                    self._synced_feeders.add(i)
 
     def unselect_tool(self):
         self.unselect_tool_extruder_feeder()
@@ -1878,6 +2573,7 @@ class ROME:
 
     def unselect_tool_extruder_feeder(self):
         self.Selected_Filament = -1
+        self._synced_feeders.clear()
         #self.respond("Unselect extr. feeder - filament: " + str(self.Selected_Filament))
         for i in range(1, self.tool_count + 1):
             self.gcode.run_script_from_command('SYNC_EXTRUDER_MOTION EXTRUDER=rome_extruder_' + str(i) + ' MOTION_QUEUE=')

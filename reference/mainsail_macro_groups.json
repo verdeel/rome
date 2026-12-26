@@ -82,9 +82,7 @@
   "macros": {
     "mode": "expert",
     "hiddenMacros": [
-      "COLD_PULL",
-      "LOAD_FILAMENT",
-      "UNLOAD_FILAMENT"
+      "COLD_PULL"
     ],
     "macrogroups": {
       "b2130001-5643-4f52-8213-000000000001": {
