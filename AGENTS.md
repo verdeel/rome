@@ -8,8 +8,8 @@ Default live printer SSH host: `pi@192.168.0.52` (`~/printer_data/config/` and `
 Edited in Visual Studio, committed to GitHub (`ratos-2.1`), and deployed to the Pi (`pi@192.168.0.52`) via Mainsail Update Manager or `bash ~/rome/scripts/switch_branch.sh ratos-2.1`:
 - `rome/klipper_extra/` — Klipper Python extra (`rome.py`), symlinked into `~/klipper/klippy/extras/`.
 - `rome/klipper_macro/` — ROME base, feeder, hotend, sensor, and MMU configs, symlinked into `~/printer_data/config/rome/`.
-- `rome/printer_custom/` — Active V-Core 3.1 RatOS 2.1.3 printer & service overrides (`customconfig.cfg`, `custommacros.cfg`, `customutils.cfg`, `custombeacon.cfg`, `buttons.cfg`, `rome.cfg`, `crowsnest.conf`), symlinked into `~/printer_data/config/` by `install.sh` after backing up any existing local non-symlink files once into `~/printer_data/config/pre_git_backup/`.
-- `rome/install.sh` & `rome/scripts/` — Deployment script, Windows calibration pull utility (`scripts/pull_calibration.ps1`), and Pi branch-switch utility (`scripts/switch_branch.sh`). All `*.sh` files must retain Unix LF line endings (`.gitattributes`).
+- `rome/printer_custom/` — Active V-Core 3.1 RatOS 2.1.3 printer, tuning, & service overrides (`customconfig.cfg`, `custommacros.cfg`, `customutils.cfg`, `custombeacon.cfg`, `customtuning.cfg`, `buttons.cfg`, `rome.cfg`, `crowsnest.conf`), symlinked into `~/printer_data/config/` by `install.sh` after backing up any existing local non-symlink files once into `~/printer_data/config/pre_git_backup/`.
+- `rome/install.sh` & `rome/scripts/` — Symlink installer (`install.sh`), fresh-Pi host config bootstrapper (`scripts/bootstrap_pi_host.sh`), Pi branch-switch utility (`scripts/switch_branch.sh`), Windows calibration pull utility (`scripts/pull_calibration.ps1`), and Mainsail v2.20.0 macro-group deployer (`scripts/push_mainsail_ui.ps1`). All `*.sh` files must retain Unix LF line endings (`.gitattributes`).
 
 ### B. Host-Owned Files (Pi `pi@192.168.0.52` -> GitHub via `scripts/pull_calibration.ps1`)
 Kept as regular local (non-symlinked) files in `~/printer_data/config/` on the Pi and pulled into `rome/reference/` from Windows using `rome/scripts/pull_calibration.ps1`:
@@ -40,3 +40,9 @@ Kept as regular local (non-symlinked) files in `~/printer_data/config/` on the P
 - Wrap non-error diagnostic console/log messages in easy-to-disable boolean flags (for example `if DEBUG_LOAD:` or `if DEBUG_SYNC:`) using sequential numbered prefixes (such as `[ROME-DBG-01] ...`) via `self.gcode.respond_info(...)` so execution order and payloads can be verified and toggled off cleanly.
 - Provide or maintain an inspectable G-code status/debug helper command so current internal state variables can be queried from the Mainsail console on demand.
 - Leave error and fault messages unwrapped so failures remain visible.
+
+## 6. SuperSlicer 2.7 4-Feeder `START_PRINT` Contract (RatOS 2.1.3)
+- Full slicer G-code reference lives in `rome/reference/superslicer_ratos_2_1.md`. Use this single-line `START_PRINT` call in 4-extruder SuperSlicer 2.7 profiles (with `Emit temperature commands automatically` **unchecked**):
+  ```gcode
+  START_PRINT EXTRUDER_TEMP={first_layer_temperature[0]},{first_layer_temperature[1]},{first_layer_temperature[2]},{first_layer_temperature[3]} EXTRUDER_OTHER_LAYER_TEMP={temperature[0]},{temperature[1]},{temperature[2]},{temperature[3]} BED_TEMP={first_layer_bed_temperature[initial_tool]} START_CHAMBER_TEMP={chamber_temperature[initial_tool]} CHAMBER_TEMP={chamber_temperature[initial_tool]} INITIAL_TOOL={initial_tool} TOTAL_LAYER_COUNT={total_layer_count} X0={first_layer_print_min[0]} Y0={first_layer_print_min[1]} X1={first_layer_print_max[0]} Y1={first_layer_print_max[1]} WIPE_TOWER={has_wipe_tower} WIPE_TOWER_X={wipe_tower_x} WIPE_TOWER_Y={wipe_tower_y} WIPE_TOWER_WIDTH={wipe_tower_width} WIPE_TOWER_ROTATION_ANGLE={wipe_tower_rotation_angle}
+  ```

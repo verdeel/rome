@@ -46,6 +46,7 @@ Moonraker tracks `~/rome` (`origin: https://github.com/verdeel/rome.git`, `prima
 | `printer_custom/custommacros.cfg` | `printer_data/config/custommacros.cfg` | IDE-owned (`ln -sf`, backup once) | `SET_PA` (5-extruder PA sync), `DUMP_VARIABLES`, `TIP_FORMING` |
 | `printer_custom/customutils.cfg` | `printer_data/config/customutils.cfg` | IDE-owned (`ln -sf`, backup once) | Native 2.1.3 `_USER_START_PRINT*`/`_USER_END_PRINT*`, `_CHAMBER_HEATER_ON` PID, `DRYING`, `gradual_cooldown`, `_pi_cooling_watchdog` |
 | `printer_custom/custombeacon.cfg` | `printer_data/config/custombeacon.cfg` | IDE-owned (`ln -sf`, backup once) | Paired `(bed, chamber)` `SELECT_BEACON_COMPENSATION_PROFILE`, `CALIBRATE_COMP_55_30`/`80_40`/`110_55`, native heatsoak wrappers |
+| `printer_custom/customtuning.cfg` | `printer_data/config/customtuning.cfg` | IDE-owned (`ln -sf`, backup once) | PID/100 mm extruder tuning, `CALIBRATE_COMP_CUSTOM`/`LIST_COMP_PROFILES`, input shaper/belts, one-shot skew bypass & `SKEW_SAVE_MEASURED` |
 | `printer_custom/buttons.cfg` | `printer_data/config/buttons.cfg` | IDE-owned (`ln -sf`, backup once) | Physical `gcode_button` on `!PG15` (`RESUME` when paused, `DRYING` when idle) |
 | `printer_custom/rome.cfg` | `printer_data/config/rome.cfg` | IDE-owned (`ln -sf`, backup once) | Active ROME overrides (F1/F2/toolhead sensors, hooks, unload, `[rome]` incl. `wipe_tower_acceleration: 10000`) |
 | `printer_custom/crowsnest.conf` | `printer_data/config/crowsnest.conf` | IDE-owned (`ln -sf`, backup once) | Webcam daemon config (`log_level: quiet`, `delete_log: true`); restarts `crowsnest` |
@@ -59,8 +60,12 @@ Moonraker tracks `~/rome` (`origin: https://github.com/verdeel/rome.git`, `prima
 | `klipper_macro/sensors/{toolhead,f1,f2,y1,y2}.cfg` | `printer_data/config/rome/sensors/` | IDE-owned (`ln -sf` symlink) | Default sensor pins (`toolhead.cfg` overridden by `rome.cfg`) |
 | `klipper_macro/rome.cfg` | *(template only — not deployed)* | IDE-owned (not linked) | Reconciled fallback template; live `rome.cfg` comes from `printer_custom/` |
 | `install.sh` | `rome/install.sh` | IDE-owned (LF bash) | Backs up non-symlink files once, refreshes symlinks, restarts `klipper`/`crowsnest` |
+| `scripts/bootstrap_pi_host.sh` | `rome/scripts/bootstrap_pi_host.sh` | IDE-owned (LF bash) | Idempotent fresh-Pi merger for local `printer.cfg` & `moonraker.conf` (creates `.bak.<ts>` backups, runs `install.sh`) |
 | `scripts/switch_branch.sh` | `rome/scripts/switch_branch.sh` | IDE-owned (LF bash) | Verifies clean `~/rome`, fetches/checks out branch, fast-forwards, runs `install.sh` |
 | `scripts/pull_calibration.ps1` | *(run on Windows workstation)* | IDE-owned (PowerShell) | Pulls host-owned files from `pi@192.168.0.52` into `rome/reference/` via `scp` |
+| `scripts/push_mainsail_ui.ps1` | *(run on Windows workstation)* | IDE-owned (PowerShell) | Non-destructively upserts 4 color-coded tuning macro groups into Moonraker `namespace=mainsail` |
+| `reference/mainsail_macro_groups.json` | *(Moonraker DB / Mainsail backup JSON)* | IDE-owned (JSON) | Static importable Mainsail v2.20.0 macro-group & dashboard panel backup |
+| `reference/superslicer_ratos_2_1.md` | *(Slicer setup reference)* | IDE-owned (Markdown) | 4-feeder ROME SuperSlicer 2.7 `START_PRINT`, toolchange, layer, and filament G-code contract |
 | `reference/printer.cfg` | `printer_data/config/printer.cfg` *(local)* | Host-owned (`scp` pull) | RatOS 2.1.3 bootstrap includes, `[heater_generic chamber_heater]`, `[input_shaper]`, PID, `SAVE_CONFIG` |
 | `reference/moonraker.conf` | `printer_data/config/moonraker.conf` *(local)* | Host-owned (`scp` pull) | `[update_manager rome]` (`primary_branch: ratos-2.1`), `enable_object_processing: True` |
 | `reference/ratos-variables.cfg` | `printer_data/config/ratos-variables.cfg` *(local)* | Host-owned (`scp` pull) | RatOS 2.1.3 `[save_variables]` store (`nozzle_expansion_coefficient_t0`) |
@@ -83,7 +88,8 @@ printer.cfg                                       # Host-owned local file (SAVE_
 │   └── RatOS/z-probe/beacon.cfg                  # [beacon_user_z_offset], [beacon_mesh], [beacon_true_zero_correction], [beacon_adaptive_heat_soak]
 ├── customconfig.cfg                              # RatOS 2.1.3 vars, adaptive heat soak, EXP/SPI1 Z-stepper remap, dryer, !PD12 controller fan
 │   ├── custommacros.cfg                          # SET_PA, DUMP_VARIABLES, TIP_FORMING
-│   ├── customutils.cfg                           # _USER_START_PRINT*, _USER_END_PRINT_BEFORE_HEATERS_OFF, _CHAMBER_HEATER_ON (direct air PID), DRYING, gradual_cooldown, _pi_cooling_watchdog
+│   ├── customutils.cfg                           # _USER_START_PRINT*, _USER_END_PRINT_*, _CHAMBER_HEATER_ON (direct air PID), DRYING, gradual_cooldown, _pi_cooling_watchdog
+│   ├── customtuning.cfg                          # TUNE_PID_*, TUNE_EXTRUDER_100MM, CALIBRATE_COMP_CUSTOM, TUNE_BEACON_*, TUNE_INPUT_SHAPER, SKEW_BYPASS_NEXT_PRINT / SKEW_SAVE_MEASURED
 │   ├── buttons.cfg                               # Physical button on !PG15
 │   └── rome.cfg                                  # Local ROME overrides (F1/F2/toolhead sensors, hooks, active unload macro, [rome] distances)
 │       ├── rome/extruder_feeder.cfg              # Active 4-feeder ROME setup (tool_count: 4, rome_setup: 0)
@@ -100,6 +106,7 @@ printer.cfg                                       # Host-owned local file (SAVE_
 * **Key Override Precedence (Last Writer Wins):**
   * `START_PRINT`, `_START_PRINT_BED_MESH`, `_START_PRINT_BEFORE_HEATING_BED`, `_START_PRINT_AFTER_HEATING_BED`, `_START_PRINT_AFTER_HEATING_EXTRUDER`: **100% Native RatOS 2.1.3** (all custom startup behavior routes through `_USER_START_PRINT*` hooks).
   * `_CHAMBER_HEATER_ON`: `RatOS/macros/chamber_heater.cfg` -> **`printer_custom/customutils.cfg` (active: direct closed-loop PID on `[heater_generic chamber_heater]` `PF7`, zero `+25°C` offset overshoot, preserves active bed target)**.
+  * `_LOAD_RATOS_SKEW_PROFILE`: `RatOS/macros/util.cfg` -> **`printer_custom/customtuning.cfg` (active: honors one-shot `_SKEW_CTL.bypass_next_print` for zero-skew calibration prints and falls back cleanly before initial skew save)**.
   * `_UNLOAD_FROM_NOZZLE_TO_PARKING_POSITION`: `rapido_uhf.cfg` -> **`printer_custom/rome.cfg` (active: `E-25 / E20 / E-35`)**.
   * `toolhead_filament_sensor.switch_pin`: `sensors/toolhead.cfg` (`^!PE14`) -> **`printer_custom/rome.cfg` (active: `^!PG14`)**.
   * `[extruder]` / `[tmc2209 extruder]`: `RatOS.cfg` -> `rome/extruder/base.cfg` + `orbiter_1004.cfg` -> **`customconfig.cfg` (`nozzle_diameter: 0.6`, `2000 mm`, `0.8 A`, `max_temp: 300`)** + **`printer.cfg` (PID)**.
@@ -149,7 +156,7 @@ printer.cfg                                       # Host-owned local file (SAVE_
 
 Entry point: `load_config(config)` -> instantiates `class ROME(config)` for Klipper section `[rome]`.
 
-* **Diagnostic flags:** `DEBUG_STATE`, `DEBUG_ACCEL`, `DEBUG_OOZE_EX`, `DEBUG_LOAD`, `DEBUG_SYNC`, `DEBUG_RUNOUT` (`[ROME-DBG-01..21]` via `gcode.respond_info`; all faults unwrapped via `report_error`).
+* **Diagnostic flags:** `DEBUG_STATE`, `DEBUG_ACCEL`, `DEBUG_OOZE_EX`, `DEBUG_LOAD`, `DEBUG_SYNC`, `DEBUG_RUNOUT` (`[ROME-DBG-01..22]` via `gcode.respond_info`; all faults unwrapped via `report_error`).
 * **Bounded loop caps:** `MAX_CAN_HOME_CLEAR_STEPS` (150), `MAX_MANUAL_LOAD_STEPS` (60), `MAX_MANUAL_UNLOAD_STEPS` (120), `MAX_Y_SENSOR_CLEAR_STEPS` (120).
 * **Event Handlers & Timers:**
   * `klippy:connect` -> `execute_handle_connect()`
@@ -175,7 +182,12 @@ Tags: **`ROME-Only`**, **`Shared`**, **`Printer-Only`**.
 | `_USER_START_PRINT_BEFORE_HOMING` | `Printer-Only` | `printer_custom/customutils.cfg` | RatOS 2.1.3 `START_PRINT`; runs `SELECT_BEACON_COMPENSATION_PROFILE` (console log) and preheats `extruder=5`, `heater_bed`, `chamber_heater` |
 | `_USER_START_PRINT_AFTER_HEATING_BED` | `Printer-Only` | `printer_custom/customutils.cfg` | RatOS 2.1.3 `START_PRINT`; ensures `chamber_heater` reached `target - 1°C` after adaptive soak before Z-tilt & true-zero |
 | `_USER_START_PRINT_AFTER_HEATING_EXTRUDER` | `Shared` | `printer_custom/customutils.cfg` | RatOS 2.1.3 `START_PRINT`; parses `INITIAL_TOOL`/`TOOL` & `EXTRUDER_TEMP`, calls `LOAD_TOOL` before native `_PRIME` (`PRIME_BLOB`) |
+| `_USER_END_START_PRINT`, `_USER_END_PRINT_FINISHED` | `Printer-Only` | `printer_custom/customutils.cfg` | RatOS 2.1.3 `START_PRINT` / `END_PRINT`; calls `_SKEW_ON_START_PRINT_END` (enforces 0.0 skew during bypass) and `_SKEW_RESET_BYPASS_AFTER_PRINT` (auto-resets one-shot bypass) |
 | `_USER_END_PRINT_BEFORE_HEATERS_OFF` | `Shared` | `printer_custom/customutils.cfg` | RatOS 2.1.3 `END_PRINT`; unloads active ROME filament via `ROME_UNLOAD_ALL` if native `END_PRINT` is used |
+| `TUNE_PID_HOTEND`, `TUNE_PID_BED`, `TUNE_PID_CHAMBER`, `TUNE_EXTRUDER_100MM` | `Shared` / `Printer-Only` | `printer_custom/customtuning.cfg` | Mainsail `Thermal & Extruder Tuning` panel; `TUNE_EXTRUDER_100MM` supports `FEEDER=0` (toolhead-only) or `FEEDER=1..4` ROME sync |
+| `CALIBRATE_COMP_CUSTOM`, `TUNE_BEACON_INITIAL`, `TUNE_NOZZLE_EXPANSION`, `LIST_COMP_PROFILES` | `Printer-Only` | `printer_custom/customtuning.cfg` | Mainsail `Beacon & Heat Soak` panel; custom paired `comp_<bed>_<chamber>` builder, clean-nozzle guarded initial/expansion calibration, nearest-neighbor preview |
+| `TUNE_INPUT_SHAPER`, `APPLY_INPUT_SHAPER`, `TUNE_BELT_TENSION` | `Printer-Only` | `printer_custom/customtuning.cfg` | Mainsail `Input Shaper & Belts` panel; wraps `GENERATE_SHAPER_GRAPHS`, `SHAPER_CALIBRATE` + `SAVE_CONFIG`, and `MEASURE_COREXY_BELT_TENSION` |
+| `SKEW_BYPASS_NEXT_PRINT`, `SKEW_RESTORE`, `SKEW_STATUS`, `SKEW_SAVE_MEASURED`, `_LOAD_RATOS_SKEW_PROFILE`, `_SKEW_CTL`, `_SKEW_INIT` | `Shared` / `Printer-Only` | `printer_custom/customtuning.cfg` | Mainsail `Skew Calibration` panel + `START_PRINT`/`END_PRINT`/`CANCEL_PRINT`/`ROME_END_PRINT`; one-shot zero-skew calibration bypass & `AC/BD/AD` profile saver |
 | `_CHAMBER_HEATER_ON` | `Printer-Only` | `RatOS/macros/chamber_heater.cfg` -> `printer_custom/customutils.cfg` | `START_PRINT`, `BEACON_CREATE_SCAN_COMPENSATION_MESH`, `BEACON_FINAL_CALIBRATION`, `CHAMBER_HEATER_ON`; direct closed-loop PID on `chamber_heater` |
 | `SELECT_BEACON_COMPENSATION_PROFILE` | `Printer-Only` | `printer_custom/custombeacon.cfg` | `_USER_START_PRINT`, `_USER_START_PRINT_BEFORE_HOMING`, `ASA/PLA_PREHEAT`, `SETBEACON_AUTO`; nearest-neighbor `(bed, chamber)` selector with fresh-card empty-mesh guard |
 | `CALIBRATE_COMP_55_30`, `CALIBRATE_COMP_80_40`, `CALIBRATE_COMP_110_55`, `_CALIBRATE_BEACON_COMP_PAIR` | `Printer-Only` | `printer_custom/custombeacon.cfg` | One-click Mainsail calibration buttons (`USE_ADAPTIVE_HEATSOAK` + `BEACON_CREATE_SCAN_COMPENSATION_MESH` -> `comp_55_30`, `comp_80_40`, `comp_110_55`) |
@@ -190,9 +202,8 @@ Tags: **`ROME-Only`**, **`Shared`**, **`Printer-Only`**.
 ## 6. Post-Deploy Calibration Checklist (Fresh RatOS 2.1.3 SD Card)
 
 1. **Bootstrap Pi (`pi@192.168.0.52`):**
-   - Clone `~/rome` on branch `ratos-2.1` (or run `bash ~/rome/scripts/switch_branch.sh ratos-2.1`).
-   - Add the `[include customconfig.cfg]`, `[include custombeacon.cfg]`, `[heater_generic chamber_heater]`, `[input_shaper]`, and PID sections from `rome/reference/printer.cfg` to local `~/printer_data/config/printer.cfg`.
-   - Add `[file_manager] enable_object_processing: True` and `[update_manager rome]` (`primary_branch: ratos-2.1`) from `rome/reference/moonraker.conf` to local `~/printer_data/config/moonraker.conf`, then restart Moonraker & Klipper.
+   - Clone `~/rome` on branch `ratos-2.1` and run `bash ~/rome/scripts/bootstrap_pi_host.sh` once (creates timestamped `.bak` backups of local `printer.cfg` & `moonraker.conf`, merges `[include customconfig.cfg]`, `[include custombeacon.cfg]`, `[input_shaper]`, PID, `[heater_generic chamber_heater]`, `[idle_timeout]`, `[file_manager]`, and `[update_manager rome]`, and runs `install.sh`).
+   - From Windows PowerShell, run `.\rome\scripts\push_mainsail_ui.ps1 -PiHost "192.168.0.52"` to populate the 4 color-coded Mainsail tuning macro panels.
 2. **Initial Beacon Contact & Thermal Expansion Calibration (Clean Cold Nozzle, Unloaded):**
    - Run `BEACON_RATOS_CALIBRATE BED_TEMP=85 CHAMBER_TEMP=0` to create `[beacon model default]`, verify `BEACON_POKE_TEST`, and store `nozzle_expansion_coefficient_t0` in `ratos-variables.cfg`.
 3. **Build Paired Bed + Chamber Compensation Library (One-Click Mainsail Buttons):**

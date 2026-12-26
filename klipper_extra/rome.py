@@ -264,6 +264,10 @@ class ROME:
             self.Homed = False
             if self.toolhead_filament_sensor is not None:
                 self.disable_toolhead_filament_sensor()
+            if self.printer.lookup_object("gcode_macro _SKEW_RESET_BYPASS_AFTER_PRINT", None) is not None:
+                self.gcode.run_script_from_command("_SKEW_RESET_BYPASS_AFTER_PRINT")
+                if DEBUG_STATE:
+                    self.gcode.respond_info("[ROME-DBG-22] Disarmed one-shot skew bypass on print cancel")
 
         if DEBUG_STATE:
             self.gcode.respond_info(
@@ -646,6 +650,8 @@ class ROME:
         self.gcode.run_script_from_command("M107")
         if self.printer.lookup_object("skew_correction", None) is not None:
             self.gcode.run_script_from_command("SET_SKEW CLEAR=1")
+        if self.printer.lookup_object("gcode_macro _SKEW_RESET_BYPASS_AFTER_PRINT", None) is not None:
+            self.gcode.run_script_from_command("_SKEW_RESET_BYPASS_AFTER_PRINT")
         if self.printer.lookup_object("named_offsets", None) is not None:
             self.gcode.run_script_from_command('RESET_NAMED_OFFSET EVENT="end_print"')
         cache_macro = self.printer.lookup_object("gcode_macro CACHE_TOOLHEAD_SETTINGS", None)

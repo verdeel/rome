@@ -33,6 +33,7 @@ PRINTER_CUSTOM_FILES=(
     "custommacros.cfg"
     "customutils.cfg"
     "custombeacon.cfg"
+    "customtuning.cfg"
     "buttons.cfg"
     "rome.cfg"
     "crowsnest.conf"

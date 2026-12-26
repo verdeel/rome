@@ -1,0 +1,370 @@
+{
+  "dashboard": {
+    "widescreenLayout3": [
+      {
+        "name": "macrogroup_b2130001-5643-4f52-8213-000000000001",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130002-5643-4f52-8213-000000000002",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130003-5643-4f52-8213-000000000003",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130004-5643-4f52-8213-000000000004",
+        "visible": true
+      }
+    ],
+    "desktopLayout2": [
+      {
+        "name": "macrogroup_b2130001-5643-4f52-8213-000000000001",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130002-5643-4f52-8213-000000000002",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130003-5643-4f52-8213-000000000003",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130004-5643-4f52-8213-000000000004",
+        "visible": true
+      }
+    ],
+    "tabletLayout2": [
+      {
+        "name": "macrogroup_b2130001-5643-4f52-8213-000000000001",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130002-5643-4f52-8213-000000000002",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130003-5643-4f52-8213-000000000003",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130004-5643-4f52-8213-000000000004",
+        "visible": true
+      }
+    ],
+    "mobileLayout": [
+      {
+        "name": "macrogroup_b2130001-5643-4f52-8213-000000000001",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130002-5643-4f52-8213-000000000002",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130003-5643-4f52-8213-000000000003",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130004-5643-4f52-8213-000000000004",
+        "visible": true
+      }
+    ]
+  },
+  "macros": {
+    "mode": "expert",
+    "macrogroups": {
+      "b2130001-5643-4f52-8213-000000000001": {
+        "name": "Beacon & Heat Soak",
+        "color": "custom",
+        "colorCustom": "#0ea5e9",
+        "showInStandby": true,
+        "showInPause": true,
+        "showInPrinting": true,
+        "macros": [
+          {
+            "pos": 1,
+            "name": "CALIBRATE_COMP_55_30",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 2,
+            "name": "CALIBRATE_COMP_80_40",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 3,
+            "name": "CALIBRATE_COMP_110_55",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 4,
+            "name": "CALIBRATE_COMP_CUSTOM",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 5,
+            "name": "LIST_COMP_PROFILES",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": true,
+            "showInPause": true
+          },
+          {
+            "pos": 6,
+            "name": "GETBEACON",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": true,
+            "showInPause": true
+          },
+          {
+            "pos": 7,
+            "name": "TUNE_BEACON_INITIAL",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 8,
+            "name": "TUNE_NOZZLE_EXPANSION",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 9,
+            "name": "ASA_PREHEAT",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 10,
+            "name": "PLA_PREHEAT",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 11,
+            "name": "USE_ADAPTIVE_HEATSOAK",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 12,
+            "name": "USE_FIXED_HEATSOAK",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 13,
+            "name": "USE_NO_HEATSOAK",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 14,
+            "name": "RESET_HEATSOAK_SETTINGS",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 15,
+            "name": "HEATSOAK_SETTINGS",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": true,
+            "showInPause": true
+          }
+        ]
+      },
+      "b2130002-5643-4f52-8213-000000000002": {
+        "name": "Thermal & Extruder Tuning",
+        "color": "custom",
+        "colorCustom": "#f97316",
+        "showInStandby": true,
+        "showInPause": true,
+        "showInPrinting": true,
+        "macros": [
+          {
+            "pos": 1,
+            "name": "TUNE_PID_HOTEND",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 2,
+            "name": "TUNE_PID_BED",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 3,
+            "name": "TUNE_PID_CHAMBER",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 4,
+            "name": "TUNE_EXTRUDER_100MM",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": true
+          },
+          {
+            "pos": 5,
+            "name": "SET_PA",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": true,
+            "showInPause": true
+          },
+          {
+            "pos": 6,
+            "name": "INITIALIZE_PA_TUNING",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": true,
+            "showInPause": true
+          },
+          {
+            "pos": 7,
+            "name": "TIP_FORMING",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 8,
+            "name": "DRYING",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 9,
+            "name": "TURN_OFF_HEATERS_CUSTOM",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": true
+          }
+        ]
+      },
+      "b2130003-5643-4f52-8213-000000000003": {
+        "name": "Input Shaper & Belts",
+        "color": "custom",
+        "colorCustom": "#22c55e",
+        "showInStandby": true,
+        "showInPause": false,
+        "showInPrinting": false,
+        "macros": [
+          {
+            "pos": 1,
+            "name": "TUNE_BELT_TENSION",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 2,
+            "name": "TUNE_INPUT_SHAPER",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 3,
+            "name": "APPLY_INPUT_SHAPER",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          }
+        ]
+      },
+      "b2130004-5643-4f52-8213-000000000004": {
+        "name": "Skew Calibration",
+        "color": "custom",
+        "colorCustom": "#a855f7",
+        "showInStandby": true,
+        "showInPause": true,
+        "showInPrinting": true,
+        "macros": [
+          {
+            "pos": 1,
+            "name": "SKEW_STATUS",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": true,
+            "showInPause": true
+          },
+          {
+            "pos": 2,
+            "name": "SKEW_BYPASS_NEXT_PRINT",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 3,
+            "name": "SKEW_RESTORE",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 4,
+            "name": "SKEW_SAVE_MEASURED",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          }
+        ]
+      }
+    }
+  }
+}
+

@@ -1,0 +1,332 @@
+#!/usr/bin/env bash
+# Idempotently bootstrap host-owned ~/printer_data/config/printer.cfg and moonraker.conf
+# on a freshly flashed RatOS 2.1.3 Raspberry Pi while keeping both as regular local files
+# (never symlinked, so Klipper SAVE_CONFIG and Moonraker updates work cleanly).
+#
+# Usage:
+#   bash ~/rome/scripts/bootstrap_pi_host.sh [--dry-run] [--skip-install] [-d|--debug]
+
+set -euo pipefail
+
+DEBUG_BOOTSTRAP="${DEBUG_BOOTSTRAP:-0}"
+DRY_RUN=0
+SKIP_INSTALL=0
+CONFIG_DIR="${HOME}/printer_data/config"
+
+if [ "${EUID:-$(id -u)}" -eq 0 ]; then
+    echo "ERROR: Do not run bootstrap_pi_host.sh as root (run as 'pi')." >&2
+    exit 1
+fi
+
+function usage {
+    echo "Usage: $0 [--config-dir <dir>] [--dry-run] [--skip-install] [-d|--debug]"
+    echo "  --config-dir <dir>  Target Klipper config dir (default: ~/printer_data/config)"
+    echo "  --dry-run           Preview merges without modifying files or restarting services"
+    echo "  --skip-install      Bootstrap printer.cfg & moonraker.conf without running install.sh"
+    echo "  -d, --debug         Enable numbered [BOOT-DBG-xx] trace output (or DEBUG_BOOTSTRAP=1)"
+}
+
+function dbg {
+    local step="$1"
+    shift
+    if [ "${DEBUG_BOOTSTRAP}" = "1" ] || [ "${DEBUG_BOOTSTRAP}" = "true" ] || [ "${DEBUG_BOOTSTRAP}" = "TRUE" ]; then
+        printf '[BOOT-DBG-%02d] %s\n' "${step}" "$*"
+    fi
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --config-dir)
+            if [ $# -lt 2 ]; then
+                echo "ERROR: --config-dir requires a directory argument." >&2
+                exit 1
+            fi
+            CONFIG_DIR="$2"
+            shift 2
+            ;;
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        --skip-install)
+            SKIP_INSTALL=1
+            shift
+            ;;
+        -d|--debug)
+            DEBUG_BOOTSTRAP="1"
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "ERROR: Unknown argument '$1'." >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+PRINTER_CFG="${CONFIG_DIR}/printer.cfg"
+MOONRAKER_CONF="${CONFIG_DIR}/moonraker.conf"
+
+dbg 1 "Config dir='${CONFIG_DIR}', repo='${REPO_DIR}', dry_run=${DRY_RUN}, skip_install=${SKIP_INSTALL}."
+
+for host_file in "${PRINTER_CFG}" "${MOONRAKER_CONF}"; do
+    if [ ! -e "${host_file}" ]; then
+        echo "ERROR: Expected host file '${host_file}' does not exist." >&2
+        exit 1
+    fi
+    if [ -L "${host_file}" ]; then
+        echo "ERROR: '${host_file}' is a symlink! Host-owned files must remain regular local files." >&2
+        exit 1
+    fi
+done
+dbg 2 "Verified printer.cfg and moonraker.conf exist as regular non-symlinked local files."
+
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "ERROR: python3 is required on the Raspberry Pi to merge host configuration blocks safely." >&2
+    exit 1
+fi
+
+TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
+MERGE_RESULT="$(python3 - "${PRINTER_CFG}" "${MOONRAKER_CONF}" "${TIMESTAMP}" "${DRY_RUN}" <<'PYEOF'
+import os
+import re
+import shutil
+import sys
+
+printer_path, moonraker_path, ts, dry_run_str = sys.argv[1:5]
+dry_run = dry_run_str == "1"
+
+
+def has_section(text: str, sec_name: str) -> bool:
+    pat = r"(?m)^\[%s\]\s*(?:[#;].*)?$" % re.escape(sec_name)
+    return re.search(pat, text) is not None
+
+
+# --- 1. Merge printer.cfg (strictly above SAVE_CONFIG boundary) ---
+with open(printer_path, "r", encoding="utf-8") as f:
+    p_orig = f.read()
+
+save_marker = "#*# <---------------------- SAVE_CONFIG ---------------------->"
+if save_marker in p_orig:
+    idx = p_orig.index(save_marker)
+    p_active = p_orig[:idx]
+    p_save = p_orig[idx:]
+else:
+    p_active = p_orig
+    p_save = ""
+
+p_changes = []
+
+# Upgrade stock uncalibrated RatOS template PID placeholders if still untouched
+stock_ext_pid = re.compile(
+    r"(\[extruder\][^\[]*?pid_kp:\s*)28\.413(\s*\r?\npid_ki:\s*)1\.334(\s*\r?\npid_kd:\s*)151\.300",
+    re.IGNORECASE,
+)
+if stock_ext_pid.search(p_active) and "pid_kp" not in p_save.lower():
+    p_active = stock_ext_pid.sub(r"\g<1>31.759\g<2>4.072\g<3>61.931", p_active, count=1)
+    p_changes.append("updated stock [extruder] PID to V-Core 3.1 Rapido UHF baseline")
+
+stock_bed_pid = re.compile(
+    r"(\[heater_bed\][^\[]*?pid_Kp:\s*)22\.2(\s*\r?\npid_Ki:\s*)1\.08(\s*\r?\npid_Kd:\s*)114\b",
+    re.IGNORECASE,
+)
+if stock_bed_pid.search(p_active) and "pid_kp" not in p_save.lower():
+    p_active = stock_bed_pid.sub(r"\g<1>65.184\g<2>2.120\g<3>501.103", p_active, count=1)
+    p_changes.append("updated stock [heater_bed] PID to V-Core 3.1 bed baseline")
+
+append_blocks = []
+
+inc_lines = []
+if not has_section(p_active, "include customconfig.cfg"):
+    inc_lines.append("[include customconfig.cfg]")
+if not has_section(p_active, "include custombeacon.cfg"):
+    inc_lines.append("[include custombeacon.cfg]")
+if inc_lines:
+    append_blocks.append(
+        "# --- V-Core 3.1 + ROME Custom Includes (customconfig.cfg also includes customtuning.cfg) ---\n"
+        + "\n".join(inc_lines)
+    )
+    p_changes.append("added " + ", ".join(inc_lines))
+
+if not has_section(p_active, "input_shaper") and "[input_shaper]" not in p_save:
+    append_blocks.append(
+        "[input_shaper]\n"
+        "shaper_freq_x: 74.6\n"
+        "shaper_freq_y: 46.8\n"
+        "shaper_type: mzv"
+    )
+    p_changes.append("added [input_shaper] baseline")
+
+if not has_section(p_active, "temperature_sensor chamber_heater_core"):
+    append_blocks.append(
+        "[temperature_sensor chamber_heater_core]\n"
+        "sensor_type: ATC Semitec 104NT-4-R025H42G\n"
+        "sensor_pin: PF6\n"
+        "min_temp: 0\n"
+        "max_temp: 160"
+    )
+    p_changes.append("added [temperature_sensor chamber_heater_core]")
+
+if not has_section(p_active, "heater_generic chamber_heater"):
+    append_blocks.append(
+        "[heater_generic chamber_heater]\n"
+        "gcode_id: chamber\n"
+        "heater_pin: PB11\n"
+        "sensor_type: ATC Semitec 104NT-4-R025H42G\n"
+        "sensor_pin: PF7\n"
+        "smooth_time: 0.4\n"
+        "control: pid\n"
+        "pid_Kp: 7.0\n"
+        "pid_Ki: 0.08\n"
+        "pid_Kd: 120.0\n"
+        "pwm_cycle_time: 0.1\n"
+        "max_power: 0.4\n"
+        "min_temp: 0\n"
+        "max_temp: 150"
+    )
+    p_changes.append("added [heater_generic chamber_heater]")
+
+if not has_section(p_active, "verify_heater chamber_heater"):
+    append_blocks.append(
+        "[verify_heater chamber_heater]\n"
+        "max_error: 3000\n"
+        "check_gain_time: 2800\n"
+        "hysteresis: 80\n"
+        "heating_gain: 1"
+    )
+    p_changes.append("added [verify_heater chamber_heater]")
+
+if not has_section(p_active, "idle_timeout"):
+    append_blocks.append(
+        "[idle_timeout]\n"
+        "timeout: 21600"
+    )
+    p_changes.append("added [idle_timeout] (21600 s)")
+
+if append_blocks:
+    p_active = p_active.rstrip() + "\n\n" + "\n\n".join(append_blocks) + "\n\n"
+
+p_new = p_active + p_save
+p_modified = p_new != p_orig
+
+if p_modified and not dry_run:
+    p_bak = f"{printer_path}.bak.{ts}"
+    shutil.copy2(printer_path, p_bak)
+    with open(printer_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(p_new)
+
+
+# --- 2. Merge moonraker.conf ---
+with open(moonraker_path, "r", encoding="utf-8") as f:
+    m_orig = f.read()
+
+m_new = m_orig
+m_changes = []
+
+if not has_section(m_new, "file_manager"):
+    m_new = m_new.rstrip() + "\n\n[file_manager]\nenable_object_processing: True\n"
+    m_changes.append("added [file_manager] enable_object_processing: True")
+elif not re.search(r"(?mi)^\s*enable_object_processing\s*[:=]\s*True\b", m_new):
+    m_new = re.sub(
+        r"(?m)^(\[file_manager\]\s*)$",
+        r"\1\nenable_object_processing: True",
+        m_new,
+        count=1,
+    )
+    m_changes.append("enabled enable_object_processing: True under [file_manager]")
+
+if not has_section(m_new, "update_manager rome"):
+    m_new = (
+        m_new.rstrip()
+        + "\n\n[update_manager rome]\n"
+        "type: git_repo\n"
+        "channel: dev\n"
+        "primary_branch: ratos-2.1\n"
+        "path: ~/rome\n"
+        "origin: https://github.com/verdeel/rome.git\n"
+        "is_system_service: False\n"
+        "managed_services: klipper\n"
+        "install_script: install.sh\n"
+    )
+    m_changes.append("added [update_manager rome] (primary_branch: ratos-2.1)")
+else:
+    updated_branch, n_sub = re.subn(
+        r"(?m)^(\[update_manager rome\][^\[]*?primary_branch\s*[:=]\s*)(?!ratos-2\.1\b)\S+",
+        r"\g<1>ratos-2.1",
+        m_new,
+        count=1,
+    )
+    if n_sub > 0 and updated_branch != m_new:
+        m_new = updated_branch
+        m_changes.append("updated [update_manager rome] primary_branch -> ratos-2.1")
+
+m_modified = m_new != m_orig
+if m_modified and not dry_run:
+    m_bak = f"{moonraker_path}.bak.{ts}"
+    shutil.copy2(moonraker_path, m_bak)
+    with open(moonraker_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(m_new)
+
+print("PRINTER_MODIFIED=" + ("1" if p_modified else "0"))
+print("PRINTER_SUMMARY=" + ("; ".join(p_changes) if p_changes else "already up to date"))
+print("MOONRAKER_MODIFIED=" + ("1" if m_modified else "0"))
+print("MOONRAKER_SUMMARY=" + ("; ".join(m_changes) if m_changes else "already up to date"))
+PYEOF
+)"
+
+PRINTER_MODIFIED="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^PRINTER_MODIFIED=//p')"
+PRINTER_SUMMARY="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^PRINTER_SUMMARY=//p')"
+MOONRAKER_MODIFIED="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^MOONRAKER_MODIFIED=//p')"
+MOONRAKER_SUMMARY="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^MOONRAKER_SUMMARY=//p')"
+
+dbg 3 "printer.cfg modified=${PRINTER_MODIFIED} (${PRINTER_SUMMARY})"
+dbg 4 "moonraker.conf modified=${MOONRAKER_MODIFIED} (${MOONRAKER_SUMMARY})"
+
+echo "=== RatOS 2.1.3 Host Config Bootstrap ==="
+if [ "${DRY_RUN}" -eq 1 ]; then
+    echo "  [DRY-RUN] printer.cfg   : ${PRINTER_SUMMARY}"
+    echo "  [DRY-RUN] moonraker.conf: ${MOONRAKER_SUMMARY}"
+    exit 0
+fi
+
+if [ "${PRINTER_MODIFIED}" = "1" ]; then
+    echo "  [UPDATED] ${PRINTER_CFG} (backup: ${PRINTER_CFG}.bak.${TIMESTAMP})"
+    echo "            -> ${PRINTER_SUMMARY}"
+else
+    echo "  [OK]      ${PRINTER_CFG} (${PRINTER_SUMMARY})"
+fi
+
+if [ "${MOONRAKER_MODIFIED}" = "1" ]; then
+    echo "  [UPDATED] ${MOONRAKER_CONF} (backup: ${MOONRAKER_CONF}.bak.${TIMESTAMP})"
+    echo "            -> ${MOONRAKER_SUMMARY}"
+else
+    echo "  [OK]      ${MOONRAKER_CONF} (${MOONRAKER_SUMMARY})"
+fi
+
+# Run ~/rome/install.sh to create/refresh symlinks and restart Klipper
+if [ "${SKIP_INSTALL}" -eq 0 ]; then
+    dbg 5 "Running '${REPO_DIR}/install.sh' to deploy symlinks and restart Klipper..."
+    bash "${REPO_DIR}/install.sh"
+fi
+
+# Restart Moonraker if moonraker.conf changed
+if [ "${MOONRAKER_MODIFIED}" = "1" ]; then
+    dbg 6 "Restarting moonraker.service to load updated moonraker.conf..."
+    if [ -t 0 ]; then
+        sudo systemctl restart moonraker
+    elif sudo -n systemctl restart moonraker 2>/dev/null; then
+        echo "  Restarted moonraker.service."
+    else
+        echo "  Reminder: Restart Moonraker from Mainsail Power menu to apply moonraker.conf changes."
+    fi
+fi
+
+echo ""
+echo "Bootstrap complete. Host files remain regular non-symlinked files for SAVE_CONFIG compatibility."
+
