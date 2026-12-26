@@ -247,8 +247,9 @@ function link_printer_custom_configs {
 
 function link_rome_extras {
     if [ -d "${KLIPPY_EXTRAS}" ]; then
-        echo "Linking extra file..."
+        echo "Linking extra files..."
         ln -sf "${SRCDIR}/klipper_extra/rome.py" "${KLIPPY_EXTRAS}/rome.py"
+        ln -sf "${SRCDIR}/klipper_extra/pid_profiles.py" "${KLIPPY_EXTRAS}/pid_profiles.py"
     else
         echo -e "ERROR: ${KLIPPY_EXTRAS} not found."
         exit 1

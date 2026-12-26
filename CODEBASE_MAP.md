@@ -12,8 +12,8 @@ Moonraker tracks `~/rome` (`origin: https://github.com/verdeel/rome.git`, `prima
 ### Two-Way Ownership Boundaries
 1. **IDE-Owned (`Visual Studio -> GitHub -> Pi via symlinks`):**
    `klipper_extra/rome.py`, `klipper_macro/`, `printer_custom/`, `install.sh`, and `scripts/` (`.gitattributes` enforces LF on `*.sh`). Edited in Visual Studio and deployed to `pi@192.168.0.52` via Mainsail Update Manager or `bash ~/rome/scripts/switch_branch.sh ratos-2.1`. Before replacing any local non-symlink file in `~/printer_data/config/` (or `~/printer_data/config/rome/{extruder_feeder,mmu_splitter}.cfg`), `install.sh` copies it **once** into `~/printer_data/config/pre_git_backup/`.
-2. **Host-Owned (`Pi pi@192.168.0.52 -> GitHub via scripts/pull_calibration.ps1`):**
-   `printer.cfg`, `ratos-variables.cfg`, and `moonraker.conf`. Kept as regular local files in `~/printer_data/config/` so Klipper `SAVE_CONFIG` and RatOS 2.1.3 runtime calibration writes never break symlinks or dirty `~/rome`. Auto-calibrated values (`[input_shaper]`, `[extruder]`/`[heater_bed]`/`[heater_generic chamber_heater]` PID, Beacon models, paired `comp_*` meshes, `[skew_correction]`) stay in `printer.cfg` rather than being duplicated in `printer_custom/`. Pulled into `rome/reference/` from Windows via `.\rome\scripts\pull_calibration.ps1`.
+2. **Host-Owned (`Pi pi@192.168.0.52 -> GitHub via scripts/pull_calibration.ps1` or `scripts/sync_from_pi.cmd`):**
+   `printer.cfg`, `ratos-variables.cfg`, `moonraker.conf`, and Moonraker's `mainsail` UI database (`exported to reference/mainsail_ui_state.json`). Config files stay as regular local files in `~/printer_data/config/` so Klipper `SAVE_CONFIG` and RatOS 2.1.3 runtime calibration writes never break symlinks or dirty `~/rome`. Auto-calibrated values (`[input_shaper]`, `[extruder]`/`[heater_bed]`/`[heater_generic chamber_heater]` PID, Beacon models, paired `comp_*` meshes, `[skew_correction]`) stay in `printer.cfg` rather than being duplicated in `printer_custom/`. Pulled into `rome/reference/` via `.\rome\scripts\pull_calibration.ps1` (or one-click pulled, committed under `reference/` only, and pushed to `origin` via `rome\scripts\sync_from_pi.cmd`).
 3. **Upstream Reference Snapshots (Read-Only Workspace Baselines):**
    `ratos_2_1_ref/config/` (fresh RatOS 2.1.3 SD card baseline) and `rc3_snapshot_ref/config/` (historical RC3 snapshot) are strictly read-only.
 
@@ -42,11 +42,12 @@ Moonraker tracks `~/rome` (`origin: https://github.com/verdeel/rome.git`, `prima
 | Repository Source (`rome/`) | Live Printer Target (`~/...`) | Ownership & Sync Mode | Notes |
 | :--- | :--- | :--- | :--- |
 | `klipper_extra/rome.py` | `klipper/klippy/extras/rome.py` | IDE-owned (`ln -sf` symlink) | Klipper `[rome]` Python extra module (RatOS 2.1.3 `named_offsets` & `is_printing_gcode` aware) |
+| `klipper_extra/pid_profiles.py` | `klipper/klippy/extras/pid_profiles.py` | IDE-owned (`ln -sf` symlink) | Klipper `[pid_profiles]` Python extra (bumpless `ControlPID` switcher, direct `ControlAutoTune`, weighted 4D/3D matcher, `pid_prof_*` storage) |
 | `printer_custom/customconfig.cfg` | `printer_data/config/customconfig.cfg` | IDE-owned (`ln -sf`, backup once) | RatOS 2.1.3 vars, adaptive heat soak, Z-remap, dryer, `!PD12` fan, `[resonance_tester]` |
 | `printer_custom/custommacros.cfg` | `printer_data/config/custommacros.cfg` | IDE-owned (`ln -sf`, backup once) | `SET_PA` (5-extruder PA sync), `DUMP_VARIABLES`, `TIP_FORMING` |
 | `printer_custom/customutils.cfg` | `printer_data/config/customutils.cfg` | IDE-owned (`ln -sf`, backup once) | Native 2.1.3 `_USER_START_PRINT*`/`_USER_END_PRINT*`, `_CHAMBER_HEATER_ON` PID, `DRYING`, `gradual_cooldown`, `_pi_cooling_watchdog` |
 | `printer_custom/custombeacon.cfg` | `printer_data/config/custombeacon.cfg` | IDE-owned (`ln -sf`, backup once) | Paired `(bed, chamber)` `SELECT_BEACON_COMPENSATION_PROFILE`, `CALIBRATE_COMP_55_30`/`80_40`/`110_55`, native heatsoak wrappers |
-| `printer_custom/customtuning.cfg` | `printer_data/config/customtuning.cfg` | IDE-owned (`ln -sf`, backup once) | PID/100 mm extruder tuning, `CALIBRATE_COMP_CUSTOM`/`LIST_COMP_PROFILES`, input shaper/belts, one-shot skew bypass & `SKEW_SAVE_MEASURED` |
+| `printer_custom/customtuning.cfg` | `printer_data/config/customtuning.cfg` | IDE-owned (`ln -sf`, backup once) | `[pid_profiles]`, `CALIBRATE_PID_LADDER`/`CUSTOM`, PID/100 mm extruder tuning, `CALIBRATE_COMP_CUSTOM`/`LIST_COMP_PROFILES`, input shaper/belts, skew bypass |
 | `printer_custom/buttons.cfg` | `printer_data/config/buttons.cfg` | IDE-owned (`ln -sf`, backup once) | Physical `gcode_button` on `!PG15` (`RESUME` when paused, `DRYING` when idle) |
 | `printer_custom/rome.cfg` | `printer_data/config/rome.cfg` | IDE-owned (`ln -sf`, backup once) | Active ROME overrides (F1/F2/toolhead sensors, hooks, unload, `[rome]` incl. `wipe_tower_acceleration: 10000`) |
 | `printer_custom/crowsnest.conf` | `printer_data/config/crowsnest.conf` | IDE-owned (`ln -sf`, backup once) | Webcam daemon config (`log_level: quiet`, `delete_log: true`); restarts `crowsnest` |
@@ -60,15 +61,17 @@ Moonraker tracks `~/rome` (`origin: https://github.com/verdeel/rome.git`, `prima
 | `klipper_macro/sensors/{toolhead,f1,f2,y1,y2}.cfg` | `printer_data/config/rome/sensors/` | IDE-owned (`ln -sf` symlink) | Default sensor pins (`toolhead.cfg` overridden by `rome.cfg`) |
 | `klipper_macro/rome.cfg` | *(template only — not deployed)* | IDE-owned (not linked) | Reconciled fallback template; live `rome.cfg` comes from `printer_custom/` |
 | `install.sh` | `rome/install.sh` | IDE-owned (LF bash) | Backs up non-symlink files once, refreshes symlinks, restarts `klipper`/`crowsnest` |
-| `scripts/bootstrap_pi_host.sh` | `rome/scripts/bootstrap_pi_host.sh` | IDE-owned (LF bash) | Idempotent fresh-Pi merger for local `printer.cfg` & `moonraker.conf` (creates `.bak.<ts>` backups, runs `install.sh`) |
+| `scripts/bootstrap_pi_host.sh` | `rome/scripts/bootstrap_pi_host.sh` | IDE-owned (LF bash) | Idempotent fresh-Pi merger for `printer.cfg` & `moonraker.conf` + non-destructive `pid_prof_*` seeder for `ratos-variables.cfg` |
 | `scripts/switch_branch.sh` | `rome/scripts/switch_branch.sh` | IDE-owned (LF bash) | Verifies clean `~/rome`, fetches/checks out branch, fast-forwards, runs `install.sh` |
-| `scripts/pull_calibration.ps1` | *(run on Windows workstation)* | IDE-owned (PowerShell) | Pulls host-owned files from `pi@192.168.0.52` into `rome/reference/` via `scp` |
-| `scripts/push_mainsail_ui.ps1` | *(run on Windows workstation)* | IDE-owned (PowerShell) | Non-destructively upserts 4 color-coded tuning macro groups into Moonraker `namespace=mainsail` |
-| `reference/mainsail_macro_groups.json` | *(Moonraker DB / Mainsail backup JSON)* | IDE-owned (JSON) | Static importable Mainsail v2.20.0 macro-group & dashboard panel backup |
+| `scripts/pull_calibration.ps1` | *(run on Windows workstation)* | IDE-owned (PowerShell + Python 3) | Pulls `printer.cfg`, `moonraker.conf`, `ratos-variables.cfg` via `scp` + sorted `mainsail_ui_state.json`; `-AutoPush` commits & pushes `reference/` only |
+| `scripts/sync_from_pi.cmd` | *(double-click on Windows)* | IDE-owned (CRLF batch) | One-click wrapper running `pull_calibration.ps1 -AutoPush` (pauses briefly on errors) |
+| `scripts/push_mainsail_ui.ps1` | *(run on Windows workstation)* | IDE-owned (PowerShell + Python 3) | Restores full UI from `mainsail_ui_state.json` (default) or `-GroupsOnly` non-destructive upsert; hides Extruder PA & Firmware Retraction widgets |
+| `reference/mainsail_macro_groups.json` | *(Mainsail tuning groups JSON)* | IDE-owned (JSON) | Static 4-group definition (`SET_PA`/`INITIALIZE_PA_TUNING` omitted from UI; `view.extruder` PA & Firmware Retraction hidden) |
+| `reference/mainsail_ui_state.json` | `Moonraker DB namespace=mainsail` | Host-owned (HTTP GET pull) | Complete sorted Mainsail UI layout, panel positions, presets & groups (`console.commandHistory`/`gcodehistory` stripped) |
 | `reference/superslicer_ratos_2_1.md` | *(Slicer setup reference)* | IDE-owned (Markdown) | 4-feeder ROME SuperSlicer 2.7 `START_PRINT`, toolchange, layer, and filament G-code contract |
 | `reference/printer.cfg` | `printer_data/config/printer.cfg` *(local)* | Host-owned (`scp` pull) | RatOS 2.1.3 bootstrap includes, `[heater_generic chamber_heater]`, `[input_shaper]`, PID, `SAVE_CONFIG` |
 | `reference/moonraker.conf` | `printer_data/config/moonraker.conf` *(local)* | Host-owned (`scp` pull) | `[update_manager rome]` (`primary_branch: ratos-2.1`), `enable_object_processing: True` |
-| `reference/ratos-variables.cfg` | `printer_data/config/ratos-variables.cfg` *(local)* | Host-owned (`scp` pull) | RatOS 2.1.3 `[save_variables]` store (`nozzle_expansion_coefficient_t0`) |
+| `reference/ratos-variables.cfg` | `printer_data/config/ratos-variables.cfg` *(local)* | Host-owned (`scp` pull) | RatOS 2.1.3 `[save_variables]` store (`nozzle_expansion_coefficient_t0`, `ratos_skew_profile`, `pid_prof_*` PID profiles) |
 
 ---
 
@@ -156,7 +159,7 @@ printer.cfg                                       # Host-owned local file (SAVE_
 
 Entry point: `load_config(config)` -> instantiates `class ROME(config)` for Klipper section `[rome]`.
 
-* **Diagnostic flags:** `DEBUG_STATE`, `DEBUG_ACCEL`, `DEBUG_OOZE_EX`, `DEBUG_LOAD`, `DEBUG_SYNC`, `DEBUG_RUNOUT` (`[ROME-DBG-01..22]` via `gcode.respond_info`; all faults unwrapped via `report_error`).
+* **Diagnostic flags:** `DEBUG_STATE`, `DEBUG_ACCEL`, `DEBUG_OOZE_EX`, `DEBUG_LOAD`, `DEBUG_SYNC`, `DEBUG_RUNOUT` (`[ROME-DBG-01..23]` via `gcode.respond_info`; all faults unwrapped via `report_error`).
 * **Bounded loop caps:** `MAX_CAN_HOME_CLEAR_STEPS` (150), `MAX_MANUAL_LOAD_STEPS` (60), `MAX_MANUAL_UNLOAD_STEPS` (120), `MAX_Y_SENSOR_CLEAR_STEPS` (120).
 * **Event Handlers & Timers:**
   * `klippy:connect` -> `execute_handle_connect()`
@@ -165,6 +168,20 @@ Entry point: `load_config(config)` -> instantiates `class ROME(config)` for Klip
 * **RatOS 2.1.3 `cmd_ROME_END_PRINT` Integration:**
   * Clears `START_PRINT.is_printing_gcode = False` first (so `SET_HEATER_TEMPERATURE HEATER=extruder TARGET=5` after `M18` never triggers RatOS 2.1.3's `_BEACON_SET_NOZZLE_TEMP_OFFSET` `MOVE=1` on unhomed steppers), runs `_END_PRINT_BEFORE_HEATERS_OFF`, lifts Z by up to `20 mm`, parks via `_END_PRINT_PARK`, unloads & uncaches `1..tool_count`, runs `M107`, `SET_SKEW CLEAR=1`, `RESET_NAMED_OFFSET EVENT="end_print"`, restores `"start_print"` toolhead limits if cached, and starts `gradual_cooldown`.
 * **Registered G-Code Commands (21):** `HOME_ROME`, `LOAD_TOOL`, `SELECT_TOOL`, `UNLOAD_TOOL`, `EJECT_TOOL`, `CHANGE_TOOL`, `ROME_START_PRINT`, `ROME_END_PRINT`, `ROME_INSERT_GCODE`, `ROME_RUNOUT_GCODE`, `LOAD_FILAMENTS`, `Z_HOME_TEST`, `F_RUNOUT`, `F_INSERT`, `UNLOAD_ALL`, `_SET_INFINITE_SPOOL`, `ROME_INIT_PRINT`, `ROME_CANCEL_PRINT`, `ROME_SET_WIPE_TOWER`, `ROME_RESUME`, `ROME_STATUS`.
+
+### 4B. `klipper_extra/pid_profiles.py` Module Map
+
+Entry point: `load_config(config)` -> instantiates `class PIDProfiles(config)` for Klipper section `[pid_profiles]` (`customtuning.cfg`).
+
+* **Diagnostic flag:** `DEBUG_pid_profiles` (`self.debug_enabled`, live-toggleable via `PID_PROFILE_DEBUG ENABLE=0|1`; `[PID-DBG-01..12]` via `gcode.respond_info`; faults unwrapped via `report_error`).
+* **Jinja / Moonraker `get_status()`:** Exposes `active_profile`, `kp`, `ki`, `kd`, `baseline_pid`, `profile_count`, `toolchange_armed`, `switch_on_toolchange`, and `debug_enabled` (`printer.pid_profiles`).
+* **Bumpless `ControlPID` Switcher & Direct `ControlAutoTune`:**
+  * Verifies `heater.control` is `ControlPID` and mutates `Kp`, `Ki`, `Kd`, `temp_integ_max`, and rescaled `prev_temp_integ = clamp(old_i_pwm / new_Ki, 0, temp_integ_max)` strictly under `with heater.lock:`.
+  * Runs `pid_calibrate.ControlAutoTune` directly at `(200, 200, Z=5.0 mm)` after plateau-guarded bed + chamber stabilization (`CHAMBER_TOLERANCE=2.0`, `CHAMBER_MAX_WAIT=2700`), persisting `%`-free `pid_prof_<slug>` lines atomically to `ratos-variables.cfg` without dirtying Klipper `SAVE_CONFIG`.
+* **Weighted 4D/3D Matcher & Toolchange Gate:**
+  * Distance across `(F_eff, T_ext, T_chm, T_bed)` (`weights: 1.00, 0.85, 0.35, 0.15`; `scales: 25%, 20C, 15C, 30C`), clamping `0 < fan < 20%` to `0%` (`[fan] off_below: 0.20`) and projecting to 3D (`w_fan = 0.0`) when `FAN_PCT` is omitted.
+  * `toolchange_armed` stays `False` from `PID_PROFILE_INIT_PRINT` (`_USER_START_PRINT`) until `PID_PROFILE_APPLY_TOOL ARM=1` (`_USER_END_START_PRINT`), preventing premature switches during `150°C` Beacon probing or pre-prime `LOAD_TOOL`.
+* **Registered G-Code Commands:** `CALIBRATE_PID_PROFILE`, `SELECT_PID_PROFILE`, `PID_PROFILE_INIT_PRINT`, `PID_PROFILE_APPLY_TOOL`, `PID_PROFILE_RESET`, `_LIST_PID_PROFILES` (`LIST_PID_PROFILES`), `_PID_PROFILE_STATUS` (`PID_PROFILE_STATUS`), `PID_PROFILE_DEBUG`, `SAVE_PID_PROFILE`, `DELETE_PID_PROFILE`.
 
 ---
 
@@ -175,14 +192,15 @@ Tags: **`ROME-Only`**, **`Shared`**, **`Printer-Only`**.
 | Symbol / Variable | Tag | Defined / Overridden In | Callers / Consumers |
 | :--- | :--- | :--- | :--- |
 | `ROME_LOAD_TOOL`, `ROME_UNLOAD_TOOL`, `ROME_UNLOAD_ALL`, `ROME_SELECT_TOOL`, `ROME_EJECT_TOOL`, `PAUSE_ROME`, `RESUME_ROME`, `LOAD_ALL_FILAMENTS`, `SET_INFINITE_SPOOL` | `ROME-Only` | `rome/base/macros.cfg` | Mainsail UI; `ROME_LOAD_TOOL` called by `TIP_FORMING`; `ROME_UNLOAD_ALL` called by `_USER_END_PRINT_BEFORE_HEATERS_OFF` |
-| `_SELECT_EXTRUDER`, `_EXTRUDER_SELECTED`, `_CONTINUE_PRINTING`, `_EXTRUDER_ERROR` | `ROME-Only` | `rome/base/macros.cfg` -> `printer_custom/rome.cfg` | `rome.py` (`_EXTRUDER_ERROR` emits unwrapped `RESPOND TYPE=error`) |
+| `_SELECT_EXTRUDER`, `_EXTRUDER_SELECTED`, `_CONTINUE_PRINTING`, `_EXTRUDER_ERROR` | `Shared` / `ROME-Only` | `rome/base/macros.cfg` -> `printer_custom/rome.cfg` | `rome.py`; `_EXTRUDER_SELECTED` calls `PID_PROFILE_APPLY_TOOL FEEDER=... FROM_TOOLCHANGE=1` when `toolchange_armed` |
 | `_UNLOAD_FROM_NOZZLE_TO_PARKING_POSITION` | `ROME-Only` | `rapido_uhf.cfg` -> `printer_custom/rome.cfg` (active) | `rome.py` (`unload_filament_from_nozzle_to_parking_position`) |
 | `_PAUSE_ROME`, `_RESUME_ROME`, `_AUTOLOAD_RESUME_AFTER_INSERT`, `_INFINITE_RESUME_AFTER_SWAP` | `Shared` | `rome/base/macros.cfg` | `rome.py`, UI buttons; delegates to RatOS 2.1.3 `PAUSE RUNOUT=True` / `RESUME` |
-| `_USER_START_PRINT` | `Shared` | `printer_custom/customutils.cfg` | RatOS 2.1.3 `START_PRINT`; cancels `gradual_cooldown`, `SET_PA`, `RatOS.relative_extrusion=True`, `ROME_INIT_PRINT`, quiet preflight `SELECT_BEACON_COMPENSATION_PROFILE` |
+| `_USER_START_PRINT` | `Shared` | `printer_custom/customutils.cfg` | RatOS 2.1.3 `START_PRINT`; cancels `gradual_cooldown`, `SET_PA`, `RatOS.relative_extrusion=True`, `ROME_INIT_PRINT`, `PID_PROFILE_INIT_PRINT`, quiet preflight `SELECT_BEACON_COMPENSATION_PROFILE` |
 | `_USER_START_PRINT_BEFORE_HOMING` | `Printer-Only` | `printer_custom/customutils.cfg` | RatOS 2.1.3 `START_PRINT`; runs `SELECT_BEACON_COMPENSATION_PROFILE` (console log) and preheats `extruder=5`, `heater_bed`, `chamber_heater` |
 | `_USER_START_PRINT_AFTER_HEATING_BED` | `Printer-Only` | `printer_custom/customutils.cfg` | RatOS 2.1.3 `START_PRINT`; ensures `chamber_heater` reached `target - 1°C` after adaptive soak before Z-tilt & true-zero |
 | `_USER_START_PRINT_AFTER_HEATING_EXTRUDER` | `Shared` | `printer_custom/customutils.cfg` | RatOS 2.1.3 `START_PRINT`; parses `INITIAL_TOOL`/`TOOL` & `EXTRUDER_TEMP`, calls `LOAD_TOOL` before native `_PRIME` (`PRIME_BLOB`) |
-| `_USER_END_START_PRINT`, `_USER_END_PRINT_FINISHED` | `Printer-Only` | `printer_custom/customutils.cfg` | RatOS 2.1.3 `START_PRINT` / `END_PRINT`; calls `_SKEW_ON_START_PRINT_END` (enforces 0.0 skew during bypass) and `_SKEW_RESET_BYPASS_AFTER_PRINT` (auto-resets one-shot bypass) |
+| `_USER_END_START_PRINT`, `_USER_END_PRINT_FINISHED` | `Shared` | `printer_custom/customutils.cfg` | RatOS 2.1.3 `START_PRINT` / `END_PRINT`; `_SKEW_ON_START_PRINT_END` + `PID_PROFILE_APPLY_TOOL ARM=1` at start end; `_SKEW_RESET_BYPASS_AFTER_PRINT` + `PID_PROFILE_RESET QUIET=1` at print end |
+| `CALIBRATE_PID_LADDER`, `CALIBRATE_PID_CUSTOM`, `LIST_PID_PROFILES`, `PID_PROFILE_STATUS` | `Printer-Only` | `printer_custom/customtuning.cfg` | Mainsail `Thermal & Extruder Tuning` panel; 4-point monotonic upward `PLA -> PETG -> ASA 0% -> ASA 25%` runtime PID ladder, single-point custom autotune, and live `ControlPID` inspection |
 | `_USER_END_PRINT_BEFORE_HEATERS_OFF` | `Shared` | `printer_custom/customutils.cfg` | RatOS 2.1.3 `END_PRINT`; unloads active ROME filament via `ROME_UNLOAD_ALL` if native `END_PRINT` is used |
 | `TUNE_PID_HOTEND`, `TUNE_PID_BED`, `TUNE_PID_CHAMBER`, `TUNE_EXTRUDER_100MM` | `Shared` / `Printer-Only` | `printer_custom/customtuning.cfg` | Mainsail `Thermal & Extruder Tuning` panel; `TUNE_EXTRUDER_100MM` supports `FEEDER=0` (toolhead-only) or `FEEDER=1..4` ROME sync |
 | `CALIBRATE_COMP_CUSTOM`, `TUNE_BEACON_INITIAL`, `TUNE_NOZZLE_EXPANSION`, `LIST_COMP_PROFILES` | `Printer-Only` | `printer_custom/customtuning.cfg` | Mainsail `Beacon & Heat Soak` panel; custom paired `comp_<bed>_<chamber>` builder, clean-nozzle guarded initial/expansion calibration, nearest-neighbor preview |
@@ -203,14 +221,15 @@ Tags: **`ROME-Only`**, **`Shared`**, **`Printer-Only`**.
 
 1. **Bootstrap Pi (`pi@192.168.0.52`):**
    - Clone `~/rome` on branch `ratos-2.1` and run `bash ~/rome/scripts/bootstrap_pi_host.sh` once (creates timestamped `.bak` backups of local `printer.cfg` & `moonraker.conf`, merges `[include customconfig.cfg]`, `[include custombeacon.cfg]`, `[input_shaper]`, PID, `[heater_generic chamber_heater]`, `[idle_timeout]`, `[file_manager]`, and `[update_manager rome]`, and runs `install.sh`).
-   - From Windows PowerShell, run `.\rome\scripts\push_mainsail_ui.ps1 -PiHost "192.168.0.52"` to populate the 4 color-coded Mainsail tuning macro panels.
+   - From Windows PowerShell, run `.\rome\scripts\push_mainsail_ui.ps1 -PiHost "192.168.0.52"` to restore the full saved Mainsail UI layout when `reference/mainsail_ui_state.json` exists (or add `-GroupsOnly` on an already-arranged Pi to non-destructively update only the 4 tuning macro groups and hide Extruder PA / Firmware Retraction controls).
 2. **Initial Beacon Contact & Thermal Expansion Calibration (Clean Cold Nozzle, Unloaded):**
    - Run `BEACON_RATOS_CALIBRATE BED_TEMP=85 CHAMBER_TEMP=0` to create `[beacon model default]`, verify `BEACON_POKE_TEST`, and store `nozzle_expansion_coefficient_t0` in `ratos-variables.cfg`.
 3. **Build Paired Bed + Chamber Compensation Library (One-Click Mainsail Buttons):**
    - Run `CALIBRATE_COMP_55_30` (PLA / TPU: `55°C` bed, `30°C` chamber -> saves `comp_55_30`).
    - Run `CALIBRATE_COMP_80_40` (PETG / Nylon: `80°C` bed, `40°C` chamber -> saves `comp_80_40`).
    - Run `CALIBRATE_COMP_110_55` (ABS / ASA / PC: `110°C` bed, `55°C` chamber -> saves `comp_110_55`).
-4. **Optional Skew & Resonance Verification:**
-   - Re-verify or save `[skew_correction my_skew_profile]` and `SHAPER_CALIBRATE` if mechanics changed.
-5. **Sync Reference Snapshots Back to Git:**
-   - From Windows PowerShell, run `.\rome\scripts\pull_calibration.ps1` and review the diff in Visual Studio Git Changes before committing.
+4. **Build Multi-Profile Hotend PID Ladder & Optional Skew / Resonance Verification:**
+   - Unload filament (`ROME_UNLOAD_ALL`) and click `CALIBRATE_PID_LADDER` in Mainsail (`PLA 215/100% -> PETG 245/40% -> ASA 265/0% -> ASA 265/25%`, saved directly to `ratos-variables.cfg` with zero Klipper restarts).
+   - Re-verify or save `[skew_correction vcore_skew]` (`SKEW_BYPASS_NEXT_PRINT` + `SKEW_SAVE_MEASURED`) and `APPLY_INPUT_SHAPER` if mechanics changed.
+5. **Sync Calibration & Mainsail UI State Back to Git:**
+   - Double-click `rome\scripts\sync_from_pi.cmd` (or run `.\rome\scripts\pull_calibration.ps1 -AutoPush`) to pull `printer.cfg`, `moonraker.conf`, `ratos-variables.cfg`, and cleaned `mainsail_ui_state.json`, commit `reference/` only, and push straight to GitHub (`origin/ratos-2.1`).

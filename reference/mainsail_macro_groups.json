@@ -1,5 +1,11 @@
 {
   "dashboard": {
+    "nonExpandPanels": {
+      "mobile": [],
+      "tablet": [],
+      "desktop": [],
+      "widescreen": []
+    },
     "widescreenLayout3": [
       {
         "name": "macrogroup_b2130001-5643-4f52-8213-000000000001",
@@ -75,6 +81,7 @@
   },
   "macros": {
     "mode": "expert",
+    "hiddenMacros": [],
     "macrogroups": {
       "b2130001-5643-4f52-8213-000000000001": {
         "name": "Beacon & Heat Soak",
@@ -216,7 +223,7 @@
         "macros": [
           {
             "pos": 1,
-            "name": "TUNE_PID_HOTEND",
+            "name": "CALIBRATE_PID_LADDER",
             "color": "group",
             "showInStandby": true,
             "showInPrinting": false,
@@ -224,7 +231,7 @@
           },
           {
             "pos": 2,
-            "name": "TUNE_PID_BED",
+            "name": "CALIBRATE_PID_CUSTOM",
             "color": "group",
             "showInStandby": true,
             "showInPrinting": false,
@@ -232,6 +239,38 @@
           },
           {
             "pos": 3,
+            "name": "LIST_PID_PROFILES",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": true,
+            "showInPause": true
+          },
+          {
+            "pos": 4,
+            "name": "PID_PROFILE_STATUS",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": true,
+            "showInPause": true
+          },
+          {
+            "pos": 5,
+            "name": "TUNE_PID_HOTEND",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 6,
+            "name": "TUNE_PID_BED",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 7,
             "name": "TUNE_PID_CHAMBER",
             "color": "group",
             "showInStandby": true,
@@ -239,7 +278,7 @@
             "showInPause": false
           },
           {
-            "pos": 4,
+            "pos": 8,
             "name": "TUNE_EXTRUDER_100MM",
             "color": "group",
             "showInStandby": true,
@@ -247,23 +286,7 @@
             "showInPause": true
           },
           {
-            "pos": 5,
-            "name": "SET_PA",
-            "color": "group",
-            "showInStandby": true,
-            "showInPrinting": true,
-            "showInPause": true
-          },
-          {
-            "pos": 6,
-            "name": "INITIALIZE_PA_TUNING",
-            "color": "group",
-            "showInStandby": true,
-            "showInPrinting": true,
-            "showInPause": true
-          },
-          {
-            "pos": 7,
+            "pos": 9,
             "name": "TIP_FORMING",
             "color": "group",
             "showInStandby": true,
@@ -271,7 +294,7 @@
             "showInPause": false
           },
           {
-            "pos": 8,
+            "pos": 10,
             "name": "DRYING",
             "color": "group",
             "showInStandby": true,
@@ -279,7 +302,7 @@
             "showInPause": false
           },
           {
-            "pos": 9,
+            "pos": 11,
             "name": "TURN_OFF_HEATERS_CUSTOM",
             "color": "group",
             "showInStandby": true,
@@ -364,6 +387,12 @@
           }
         ]
       }
+    }
+  },
+  "view": {
+    "extruder": {
+      "showFirmwareRetraction": false,
+      "showPressureAdvance": false
     }
   }
 }

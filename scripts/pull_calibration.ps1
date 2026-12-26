@@ -1,22 +1,31 @@
 <#
 .SYNOPSIS
-    Pull host-owned Klipper/Moonraker/RatOS calibration and bootstrap files from the Pi into rome/reference/.
+    Pull host-owned Klipper/Moonraker/RatOS calibration files and Mainsail UI state from the Pi into rome/reference/.
 
 .DESCRIPTION
     Copies host-owned configuration files from ~/printer_data/config/ on the V-Core 3.1 Raspberry Pi
-    (default pi@192.168.0.52) into rome/reference/ via scp without touching symlinks:
-      - printer.cfg         (required: bootstrap includes + Klipper SAVE_CONFIG calibration blocks)
-      - moonraker.conf      (required: [update_manager rome] + local Moonraker settings)
-      - ratos-variables.cfg (optional: pulled when present; skipped cleanly on RatOS RC3 installs)
+    (default pi@192.168.0.52) into rome/reference/ via scp without touching symlinks or restarting services:
+      - printer.cfg            (required: bootstrap includes + Klipper SAVE_CONFIG calibration blocks)
+      - moonraker.conf         (required: [update_manager rome] + local Moonraker settings)
+      - ratos-variables.cfg    (optional: pulled when present; skipped cleanly on RatOS RC3 installs)
+    and exports Moonraker's `http://<host>/server/database/item?namespace=mainsail` read-only JSON state via
+    Python 3 into:
+      - mainsail_ui_state.json (volatile `console.commandHistory` and `gcodehistory` stripped; deterministically
+                                sorted, 2-space indented UTF-8 JSON with strict `[]` array preservation)
 
-    Each file is staged to a temporary path before replacing rome/reference/<file> so an interrupted
-    connection never truncates existing reference snapshots.
+    When `-AutoPush` is passed and `git status --porcelain -- reference/` reports changes, stages and commits
+    ONLY `reference/` (leaving any unfinished or even pre-staged edits outside `reference/` untouched) with
+    `"Sync Pi calibration and Mainsail UI state (<timestamp>)"` and pushes to `origin` on the current branch.
 
 .PARAMETER PiHost
-    SSH user@host target for the Raspberry Pi. Defaults to "pi@192.168.0.52".
+    SSH user@host target (or IP/hostname) for the Raspberry Pi. Defaults to "pi@192.168.0.52".
 
 .PARAMETER RemoteConfigDir
     Remote Klipper configuration directory on the Pi. Defaults to "~/printer_data/config".
+
+.PARAMETER AutoPush
+    Automatically stage `reference/` only, commit with a timestamped sync message, and `git push` to `origin`
+    on the current branch whenever `reference/` has changes.
 
 .PARAMETER DebugPull
     Enable sequential [PULL-DBG-xx] diagnostic trace messages. Can also be toggled persistently via
@@ -29,6 +38,9 @@ param(
 
     [Parameter()]
     [string]$RemoteConfigDir = "~/printer_data/config",
+
+    [Parameter()]
+    [switch]$AutoPush,
 
     [Parameter()]
     [switch]$DebugPull
@@ -62,13 +74,39 @@ if (-not (Test-Path -LiteralPath $referenceDir)) {
 }
 Write-PullDebug -Step 1 -Message "Resolved repo root '$romeRoot' and reference target '$referenceDir'."
 
-# Verify OpenSSH scp is available
+# Verify OpenSSH scp and Python 3 (`python` on Windows) are available
 $scpCmd = Get-Command scp -ErrorAction SilentlyContinue
 if ($null -eq $scpCmd) {
     Write-Error "PULL ERROR: 'scp' command not found in PATH. Install or enable the Windows OpenSSH Client."
     exit 1
 }
-Write-PullDebug -Step 2 -Message "Using scp binary '$($scpCmd.Source)' for host '$PiHost'."
+
+$pythonCmd = Get-Command python -ErrorAction SilentlyContinue
+if ($null -eq $pythonCmd) {
+    Write-Error "PULL ERROR: Python 3 ('python') not found in PATH. Install Python 3 on Windows to export Mainsail UI state."
+    exit 1
+}
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    $pyVerOut = & $pythonCmd.Source -B -c "import sys; assert sys.version_info[0] >= 3; print('{0}.{1}.{2}'.format(*sys.version_info[:3]))" 2>&1
+    $pyVerCode = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $prevEap
+}
+if ($pyVerCode -ne 0) {
+    Write-Error "PULL ERROR: 'python' did not execute Python 3 cleanly (exit $pyVerCode): $($pyVerOut -join ' ')"
+    exit 1
+}
+
+# Normalize SSH target and HTTP host (default ssh user 'pi@' if omitted for scp; strip 'user@' for Moonraker HTTP)
+$trimmedHost = $PiHost.Trim()
+$trimmedHost = $trimmedHost -replace "^https?://", ""
+$trimmedHost = $trimmedHost.TrimEnd("/")
+$httpHost = $trimmedHost -replace "^[^@]+@", ""
+$sshTarget = if ($trimmedHost -match "@") { $trimmedHost } else { "pi@$httpHost" }
+
+Write-PullDebug -Step 2 -Message "Using scp '$($scpCmd.Source)' (SSH '$sshTarget') and Python $(($pyVerOut | Select-Object -First 1).ToString().Trim()) (HTTP '$httpHost')."
 
 # Normalize RemoteConfigDir for OpenSSH legacy SCP and OpenSSH 9+ SFTP-mode compatibility:
 # Strip leading '~/' to a relative home path ('printer_data/config') so both SFTP-mode and SCP-mode resolve $HOME.
@@ -92,8 +130,8 @@ function Invoke-ScpStageFile {
         [Parameter(Mandatory = $true)][int]$DbgApplyStep
     )
 
-    $remoteSpec = "${PiHost}:${scpBaseDir}/${FileName}"
-    $displayRemote = "${PiHost}:${displayBaseDir}/${FileName}"
+    $remoteSpec = "${sshTarget}:${scpBaseDir}/${FileName}"
+    $displayRemote = "${sshTarget}:${displayBaseDir}/${FileName}"
     $destPath = Join-Path $referenceDir $FileName
     $stagePath = Join-Path $referenceDir ".${FileName}.pull_tmp"
 
@@ -103,13 +141,13 @@ function Invoke-ScpStageFile {
 
     Write-PullDebug -Step $DbgPullStep -Message "Running: scp '$remoteSpec' '$stagePath' (required=$Required)"
 
-    $prevEap = $ErrorActionPreference
+    $localPrevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
         $scpOutput = & $scpCmd.Source $remoteSpec $stagePath 2>&1
         $exitCode = $LASTEXITCODE
     } finally {
-        $ErrorActionPreference = $prevEap
+        $ErrorActionPreference = $localPrevEap
     }
 
     $outputText = ($scpOutput | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
@@ -152,18 +190,223 @@ function Invoke-ScpStageFile {
     }
 }
 
-Write-Host "Pulling host-owned configs from $PiHost ($displayBaseDir/) -> $referenceDir" -ForegroundColor Cyan
+function Invoke-MainsailUiExport {
+    param(
+        [Parameter(Mandatory = $true)][int]$DbgFetchStep,
+        [Parameter(Mandatory = $true)][int]$DbgSaveStep
+    )
+
+    $fileName = "mainsail_ui_state.json"
+    $destPath = Join-Path $referenceDir $fileName
+    $stagePath = Join-Path $referenceDir ".${fileName}.pull_tmp"
+
+    if (Test-Path -LiteralPath $stagePath) {
+        Remove-Item -LiteralPath $stagePath -Force -ErrorAction SilentlyContinue
+    }
+
+    Write-PullDebug -Step $DbgFetchStep -Message "Exporting Moonraker 'namespace=mainsail' UI state from '$httpHost' via Python..."
+
+    $pyExporter = @'
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+REQUIRED_VIEWPORTS = ("mobile", "tablet", "desktop", "widescreen")
+
+
+def normalize_string_list(val):
+    if isinstance(val, list):
+        return [x for x in val if isinstance(x, str)]
+    if isinstance(val, str):
+        return [val]
+    return []
+
+
+def normalize_object_list(val, required_key):
+    if isinstance(val, list):
+        return [x for x in val if isinstance(x, dict)]
+    if isinstance(val, dict) and required_key in val:
+        return [val]
+    return []
+
+
+def clean_mainsail_state(value):
+    if not isinstance(value, dict):
+        raise ValueError("Moonraker mainsail namespace value is not a JSON object.")
+
+    # Strip volatile runtime console history noise so typing G-code commands does not churn Git commits
+    value.pop("gcodehistory", None)
+    console_sec = value.get("console")
+    if isinstance(console_sec, dict):
+        console_sec.pop("commandHistory", None)
+
+    # Preserve strict JSON arrays [] on Mainsail v2.20.0 dashboard & macro lists
+    dash = value.get("dashboard")
+    if isinstance(dash, dict):
+        old_nep = dash.get("nonExpandPanels")
+        norm_nep = {}
+        if isinstance(old_nep, dict):
+            for vp in REQUIRED_VIEWPORTS:
+                norm_nep[vp] = normalize_string_list(old_nep.get(vp))
+            for k, v in old_nep.items():
+                if k not in norm_nep:
+                    norm_nep[k] = normalize_string_list(v)
+        else:
+            for vp in REQUIRED_VIEWPORTS:
+                norm_nep[vp] = []
+        dash["nonExpandPanels"] = norm_nep
+
+        for k in list(dash.keys()):
+            if "layout" in k.lower():
+                dash[k] = normalize_object_list(dash.get(k), "name")
+
+    macros = value.get("macros")
+    if isinstance(macros, dict):
+        macros["hiddenMacros"] = normalize_string_list(macros.get("hiddenMacros"))
+        mgs = macros.get("macrogroups")
+        if isinstance(mgs, dict):
+            for gid, grp in list(mgs.items()):
+                if isinstance(grp, dict):
+                    grp["macros"] = normalize_object_list(grp.get("macros"), "name")
+
+    return value
+
+
+def main():
+    http_host = sys.argv[1]
+    stage_path = sys.argv[2]
+    mock_json_path = os.environ.get("ROME_MOCK_PULL_MAINSAIL_JSON", "").strip()
+
+    raw_envelope = None
+    if mock_json_path:
+        with open(mock_json_path, "r", encoding="utf-8") as f:
+            raw_envelope = json.load(f)
+    else:
+        candidates = [f"http://{http_host}"]
+        if ":" not in http_host.rsplit("]", 1)[-1]:
+            candidates.append(f"http://{http_host}:7125")
+
+        last_err = None
+        for base in candidates:
+            url = f"{base}/server/database/item?namespace=mainsail"
+            req = urllib.request.Request(url, method="GET")
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    raw_envelope = json.loads(resp.read().decode("utf-8"))
+                    break
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    print("__SKIPPED_404__")
+                    sys.exit(0)
+                last_err = f"HTTP {e.code} from {url}"
+                break
+            except Exception as e:
+                last_err = f"{url}: {e}"
+                continue
+
+        if raw_envelope is None:
+            sys.stderr.write(f"Failed to GET Moonraker mainsail namespace ({last_err})\n")
+            sys.exit(1)
+
+    if (
+        isinstance(raw_envelope, dict)
+        and isinstance(raw_envelope.get("result"), dict)
+        and isinstance(raw_envelope["result"].get("value"), dict)
+    ):
+        mainsail_val = raw_envelope["result"]["value"]
+    elif isinstance(raw_envelope, dict) and "result" not in raw_envelope:
+        mainsail_val = raw_envelope
+    else:
+        print("__SKIPPED_404__")
+        sys.exit(0)
+
+    cleaned = clean_mainsail_state(mainsail_val)
+    formatted = json.dumps(cleaned, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+    with open(stage_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(formatted)
+
+    print("__UPDATED__")
+
+
+if __name__ == "__main__":
+    main()
+'@
+
+    $localPrevEap = $ErrorActionPreference
+    $prevPyUtf8 = $env:PYTHONUTF8
+    $prevPyEnc = $env:PYTHONIOENCODING
+    $ErrorActionPreference = "Continue"
+    $env:PYTHONUTF8 = "1"
+    $env:PYTHONIOENCODING = "utf-8"
+    try {
+        $pyOut = $pyExporter | & $pythonCmd.Source -B - $httpHost $stagePath 2>&1
+        $pyCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $localPrevEap
+        $env:PYTHONUTF8 = $prevPyUtf8
+        $env:PYTHONIOENCODING = $prevPyEnc
+    }
+
+    $pyText = ($pyOut | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
+
+    if ($pyCode -ne 0) {
+        if (Test-Path -LiteralPath $stagePath) {
+            Remove-Item -LiteralPath $stagePath -Force -ErrorAction SilentlyContinue
+        }
+        $detail = if ([string]::IsNullOrWhiteSpace($pyText)) { "python exited with code $pyCode" } else { $pyText.Trim() }
+        Write-Error "PULL ERROR: Failed to export Mainsail UI state from '$httpHost': $detail"
+        exit 1
+    }
+
+    if ($pyText -match "__SKIPPED_404__") {
+        if (Test-Path -LiteralPath $stagePath) {
+            Remove-Item -LiteralPath $stagePath -Force -ErrorAction SilentlyContinue
+        }
+        Write-PullDebug -Step $DbgSaveStep -Message "Moonraker 'namespace=mainsail' is not initialized yet (HTTP 404); skipping cleanly."
+        return [PSCustomObject]@{
+            FileName = $fileName
+            Status   = "Skipped (mainsail DB not initialized on Pi)"
+            Bytes    = 0
+            Updated  = $false
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $stagePath)) {
+        Write-Error "PULL ERROR: Mainsail UI export reported success, but staged file '$stagePath' was not created."
+        exit 1
+    }
+
+    Move-Item -LiteralPath $stagePath -Destination $destPath -Force
+    $sizeBytes = (Get-Item -LiteralPath $destPath).Length
+    Write-PullDebug -Step $DbgSaveStep -Message "Exported sorted Mainsail UI snapshot to '$destPath' ($sizeBytes bytes)."
+
+    return [PSCustomObject]@{
+        FileName = $fileName
+        Status   = "Updated"
+        Bytes    = $sizeBytes
+        Updated  = $true
+    }
+}
+
+Write-Host "Pulling host-owned configs ($sshTarget) & Mainsail UI state (http://$httpHost) -> $referenceDir" -ForegroundColor Cyan
 
 $results = @()
-# 1. printer.cfg (required)
-$results += Invoke-ScpStageFile -FileName "printer.cfg" -Required $true -DbgPullStep 3 -DbgApplyStep 4
-# 2. moonraker.conf (required)
-$results += Invoke-ScpStageFile -FileName "moonraker.conf" -Required $true -DbgPullStep 5 -DbgApplyStep 6
-# 3. ratos-variables.cfg (optional - absent on RatOS RC3, present on RatOS 2.1.0+)
-$results += Invoke-ScpStageFile -FileName "ratos-variables.cfg" -Required $false -DbgPullStep 7 -DbgApplyStep 8
+if ($env:ROME_SKIP_SCP_FOR_TEST -ne "1") {
+    # 1. printer.cfg (required)
+    $results += Invoke-ScpStageFile -FileName "printer.cfg" -Required $true -DbgPullStep 3 -DbgApplyStep 4
+    # 2. moonraker.conf (required)
+    $results += Invoke-ScpStageFile -FileName "moonraker.conf" -Required $true -DbgPullStep 5 -DbgApplyStep 6
+    # 3. ratos-variables.cfg (optional - absent on RatOS RC3, present on RatOS 2.1.0+)
+    $results += Invoke-ScpStageFile -FileName "ratos-variables.cfg" -Required $false -DbgPullStep 7 -DbgApplyStep 8
+}
+# 4. mainsail_ui_state.json (Moonraker namespace=mainsail snapshot, volatile commandHistory stripped)
+$results += Invoke-MainsailUiExport -DbgFetchStep 9 -DbgSaveStep 10
 
 # Non-destructive credential keyword check (AGENTS.md: never commit secrets/tokens/passwords)
-$secretPattern = "(?i)^\s*(api_key|bot_token|password|passwd|webhook_url|access_token|secret)\s*[:=]"
+$secretPattern = "(?i)^\s*[""']?(api_key|bot_token|password|passwd|webhook_url|access_token|secret)[""']?\s*[:=]"
 $secretWarnings = @()
 foreach ($item in ($results | Where-Object { $_.Updated })) {
     $pulledPath = Join-Path $referenceDir $item.FileName
@@ -175,15 +418,15 @@ foreach ($item in ($results | Where-Object { $_.Updated })) {
         }
     }
 }
-Write-PullDebug -Step 9 -Message "Completed credential hygiene scan across $(($results | Where-Object { $_.Updated }).Count) pulled file(s)."
+Write-PullDebug -Step 11 -Message "Completed credential hygiene scan across $(@($results | Where-Object { $_.Updated }).Count) pulled file(s)."
 
 Write-Host ""
-Write-Host "=== Calibration Pull Summary ===" -ForegroundColor Green
+Write-Host "=== Calibration & Mainsail UI Pull Summary ===" -ForegroundColor Green
 foreach ($r in $results) {
     if ($r.Updated) {
-        Write-Host ("  [UPDATED] {0,-22} ({1} bytes)" -f $r.FileName, $r.Bytes) -ForegroundColor Green
+        Write-Host ("  [UPDATED] {0,-24} ({1} bytes)" -f $r.FileName, $r.Bytes) -ForegroundColor Green
     } else {
-        Write-Host ("  [SKIPPED] {0,-22} ({1})" -f $r.FileName, $r.Status) -ForegroundColor Yellow
+        Write-Host ("  [SKIPPED] {0,-24} ({1})" -f $r.FileName, $r.Status) -ForegroundColor Yellow
     }
 }
 
@@ -194,6 +437,69 @@ if ($secretWarnings.Count -gt 0) {
     }
 }
 
-Write-Host ""
-Write-Host "Next step: Review the updated reference diff in Visual Studio Git Changes before committing." -ForegroundColor Cyan
+if ($AutoPush.IsPresent) {
+    if ($secretWarnings.Count -gt 0) {
+        Write-Error "PULL AUTOPUSH ABORTED: Potential credential detected in pulled reference files. Sanitize before pushing."
+        exit 1
+    }
 
+    $gitCmd = Get-Command git -ErrorAction SilentlyContinue
+    if ($null -eq $gitCmd) {
+        Write-Error "PULL AUTOPUSH ERROR: 'git' command not found in PATH."
+        exit 1
+    }
+
+    function Invoke-GitChecked {
+        param(
+            [Parameter(Mandatory = $true)][string[]]$GitArgs,
+            [Parameter(Mandatory = $true)][string]$StepLabel
+        )
+        $gPrevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $gOut = & $gitCmd.Source -C $romeRoot @GitArgs 2>&1
+            $gCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $gPrevEap
+        }
+        $gText = ($gOut | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
+        if ($gCode -ne 0) {
+            $detail = if ([string]::IsNullOrWhiteSpace($gText)) { "git exited with code $gCode" } else { $gText.Trim() }
+            Write-Error "PULL AUTOPUSH ERROR ($StepLabel): $detail"
+            exit 1
+        }
+        return $gText
+    }
+
+    $refStatus = (Invoke-GitChecked -GitArgs @("status", "--porcelain", "--", "reference/") -StepLabel "git status reference/").Trim()
+    Write-PullDebug -Step 12 -Message "Checked 'git status --porcelain -- reference/' (hasChanges=$([bool](-not [string]::IsNullOrWhiteSpace($refStatus))))."
+
+    Write-Host ""
+    if ([string]::IsNullOrWhiteSpace($refStatus)) {
+        Write-Host "AutoPush: No changes detected in rome/reference/ (already synchronized with Git)." -ForegroundColor Cyan
+    } else {
+        $currentBranch = (Invoke-GitChecked -GitArgs @("rev-parse", "--abbrev-ref", "HEAD") -StepLabel "git rev-parse HEAD").Trim()
+        if ([string]::IsNullOrWhiteSpace($currentBranch) -or $currentBranch -eq "HEAD") {
+            Write-Error "PULL AUTOPUSH ERROR: Repository '$romeRoot' is on a detached HEAD. Check out a branch (e.g. ratos-2.1) before using -AutoPush."
+            exit 1
+        }
+
+        $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+        $commitMsg = "Sync Pi calibration and Mainsail UI state ($timestamp)"
+
+        # Stage ONLY reference/ and commit with `--only -- reference/` so any unstaged or pre-staged
+        # edits outside reference/ remain completely untouched.
+        Write-PullDebug -Step 13 -Message "Staging and committing reference/ only on branch '$currentBranch': $commitMsg"
+        $null = Invoke-GitChecked -GitArgs @("add", "--all", "--", "reference/") -StepLabel "git add reference/"
+        $null = Invoke-GitChecked -GitArgs @("commit", "--only", "-m", $commitMsg, "--", "reference/") -StepLabel "git commit --only reference/"
+        $commitSha = (Invoke-GitChecked -GitArgs @("rev-parse", "--short", "HEAD") -StepLabel "git rev-parse --short HEAD").Trim()
+
+        Write-Host "Committed reference/ [$currentBranch $commitSha]: $commitMsg" -ForegroundColor Green
+        Write-PullDebug -Step 14 -Message "Pushing branch '$currentBranch' to 'origin'..."
+        $null = Invoke-GitChecked -GitArgs @("push", "origin", $currentBranch) -StepLabel "git push origin $currentBranch"
+        Write-Host "Pushed '$currentBranch' ($commitSha) -> origin/$currentBranch." -ForegroundColor Green
+    }
+} else {
+    Write-Host ""
+    Write-Host "Next step: Review the updated reference diff in Visual Studio Git Changes (or run sync_from_pi.cmd to auto-commit & push reference/)." -ForegroundColor Cyan
+}

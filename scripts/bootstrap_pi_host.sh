@@ -72,6 +72,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 PRINTER_CFG="${CONFIG_DIR}/printer.cfg"
 MOONRAKER_CONF="${CONFIG_DIR}/moonraker.conf"
+RATOS_VARS_CFG="${CONFIG_DIR}/ratos-variables.cfg"
+REF_RATOS_VARS_CFG="${REPO_DIR}/reference/ratos-variables.cfg"
 
 dbg 1 "Config dir='${CONFIG_DIR}', repo='${REPO_DIR}', dry_run=${DRY_RUN}, skip_install=${SKIP_INSTALL}."
 
@@ -85,7 +87,11 @@ for host_file in "${PRINTER_CFG}" "${MOONRAKER_CONF}"; do
         exit 1
     fi
 done
-dbg 2 "Verified printer.cfg and moonraker.conf exist as regular non-symlinked local files."
+if [ -L "${RATOS_VARS_CFG}" ]; then
+    echo "ERROR: '${RATOS_VARS_CFG}' is a symlink! Host-owned files must remain regular local files." >&2
+    exit 1
+fi
+dbg 2 "Verified printer.cfg, moonraker.conf, and ratos-variables.cfg are non-symlinked local files."
 
 if ! command -v python3 >/dev/null 2>&1; then
     echo "ERROR: python3 is required on the Raspberry Pi to merge host configuration blocks safely." >&2
@@ -93,13 +99,15 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
-MERGE_RESULT="$(python3 - "${PRINTER_CFG}" "${MOONRAKER_CONF}" "${TIMESTAMP}" "${DRY_RUN}" <<'PYEOF'
+MERGE_RESULT="$(python3 - "${PRINTER_CFG}" "${MOONRAKER_CONF}" "${RATOS_VARS_CFG}" "${REF_RATOS_VARS_CFG}" "${TIMESTAMP}" "${DRY_RUN}" <<'PYEOF'
+import ast
+import configparser
 import os
 import re
 import shutil
 import sys
 
-printer_path, moonraker_path, ts, dry_run_str = sys.argv[1:5]
+printer_path, moonraker_path, vars_path, ref_vars_path, ts, dry_run_str = sys.argv[1:7]
 dry_run = dry_run_str == "1"
 
 
@@ -273,10 +281,62 @@ if m_modified and not dry_run:
     with open(moonraker_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(m_new)
 
+
+# --- 3. Seed backed-up `pid_prof_*` entries into ratos-variables.cfg without clobbering local probe/IDEX vars ---
+v_modified = False
+v_changes = []
+
+ref_pid_profiles = {}
+if os.path.isfile(ref_vars_path):
+    ref_cp = configparser.ConfigParser()
+    ref_cp.read(ref_vars_path, encoding="utf-8")
+    if ref_cp.has_section("Variables"):
+        for k, raw_v in ref_cp.items("Variables"):
+            if k.startswith("pid_prof_"):
+                try:
+                    parsed_v = ast.literal_eval(raw_v)
+                    if isinstance(parsed_v, dict) and "%" not in repr(parsed_v):
+                        ref_pid_profiles[k] = parsed_v
+                except Exception:
+                    pass
+
+if ref_pid_profiles:
+    local_vars = {}
+    local_exists = os.path.isfile(vars_path)
+    if local_exists:
+        loc_cp = configparser.ConfigParser()
+        loc_cp.read(vars_path, encoding="utf-8")
+        if loc_cp.has_section("Variables"):
+            for k, raw_v in loc_cp.items("Variables"):
+                local_vars[k] = ast.literal_eval(raw_v)
+
+    seeded_names = []
+    for k, prof_val in sorted(ref_pid_profiles.items()):
+        if k not in local_vars:
+            local_vars[k] = prof_val
+            seeded_names.append(k)
+
+    if seeded_names:
+        v_modified = True
+        v_changes.append(f"seeded {len(seeded_names)} PID profile(s): {', '.join(seeded_names)}")
+        if not dry_run:
+            if local_exists:
+                shutil.copy2(vars_path, f"{vars_path}.bak.{ts}")
+            out_cp = configparser.ConfigParser()
+            out_cp.add_section("Variables")
+            for k, val in sorted(local_vars.items()):
+                out_cp.set("Variables", k, repr(val))
+            tmp_v = f"{vars_path}.boot_tmp"
+            with open(tmp_v, "w", encoding="utf-8", newline="\n") as f:
+                out_cp.write(f)
+            os.replace(tmp_v, vars_path)
+
 print("PRINTER_MODIFIED=" + ("1" if p_modified else "0"))
 print("PRINTER_SUMMARY=" + ("; ".join(p_changes) if p_changes else "already up to date"))
 print("MOONRAKER_MODIFIED=" + ("1" if m_modified else "0"))
 print("MOONRAKER_SUMMARY=" + ("; ".join(m_changes) if m_changes else "already up to date"))
+print("VARS_MODIFIED=" + ("1" if v_modified else "0"))
+print("VARS_SUMMARY=" + ("; ".join(v_changes) if v_changes else "no missing pid_prof_* profiles to seed"))
 PYEOF
 )"
 
@@ -284,14 +344,17 @@ PRINTER_MODIFIED="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^PRINTER_MODIFIE
 PRINTER_SUMMARY="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^PRINTER_SUMMARY=//p')"
 MOONRAKER_MODIFIED="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^MOONRAKER_MODIFIED=//p')"
 MOONRAKER_SUMMARY="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^MOONRAKER_SUMMARY=//p')"
+VARS_MODIFIED="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^VARS_MODIFIED=//p')"
+VARS_SUMMARY="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^VARS_SUMMARY=//p')"
 
 dbg 3 "printer.cfg modified=${PRINTER_MODIFIED} (${PRINTER_SUMMARY})"
-dbg 4 "moonraker.conf modified=${MOONRAKER_MODIFIED} (${MOONRAKER_SUMMARY})"
+dbg 4 "moonraker.conf modified=${MOONRAKER_MODIFIED} (${MOONRAKER_SUMMARY}); ratos-variables.cfg modified=${VARS_MODIFIED} (${VARS_SUMMARY})"
 
 echo "=== RatOS 2.1.3 Host Config Bootstrap ==="
 if [ "${DRY_RUN}" -eq 1 ]; then
-    echo "  [DRY-RUN] printer.cfg   : ${PRINTER_SUMMARY}"
-    echo "  [DRY-RUN] moonraker.conf: ${MOONRAKER_SUMMARY}"
+    echo "  [DRY-RUN] printer.cfg        : ${PRINTER_SUMMARY}"
+    echo "  [DRY-RUN] moonraker.conf     : ${MOONRAKER_SUMMARY}"
+    echo "  [DRY-RUN] ratos-variables.cfg: ${VARS_SUMMARY}"
     exit 0
 fi
 
@@ -307,6 +370,12 @@ if [ "${MOONRAKER_MODIFIED}" = "1" ]; then
     echo "            -> ${MOONRAKER_SUMMARY}"
 else
     echo "  [OK]      ${MOONRAKER_CONF} (${MOONRAKER_SUMMARY})"
+fi
+
+if [ "${VARS_MODIFIED}" = "1" ]; then
+    echo "  [UPDATED] ${RATOS_VARS_CFG} -> ${VARS_SUMMARY}"
+else
+    echo "  [OK]      ${RATOS_VARS_CFG} (${VARS_SUMMARY})"
 fi
 
 # Run ~/rome/install.sh to create/refresh symlinks and restart Klipper

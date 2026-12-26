@@ -6,16 +6,17 @@ Default live printer SSH host: `pi@192.168.0.52` (`~/printer_data/config/` and `
 
 ### A. IDE-Owned Files (Visual Studio -> GitHub -> Pi via Symlinks)
 Edited in Visual Studio, committed to GitHub (`ratos-2.1`), and deployed to the Pi (`pi@192.168.0.52`) via Mainsail Update Manager or `bash ~/rome/scripts/switch_branch.sh ratos-2.1`:
-- `rome/klipper_extra/` — Klipper Python extra (`rome.py`), symlinked into `~/klipper/klippy/extras/`.
+- `rome/klipper_extra/` — Klipper Python extras (`rome.py`, `pid_profiles.py`), symlinked into `~/klipper/klippy/extras/`.
 - `rome/klipper_macro/` — ROME base, feeder, hotend, sensor, and MMU configs, symlinked into `~/printer_data/config/rome/`.
 - `rome/printer_custom/` — Active V-Core 3.1 RatOS 2.1.3 printer, tuning, & service overrides (`customconfig.cfg`, `custommacros.cfg`, `customutils.cfg`, `custombeacon.cfg`, `customtuning.cfg`, `buttons.cfg`, `rome.cfg`, `crowsnest.conf`), symlinked into `~/printer_data/config/` by `install.sh` after backing up any existing local non-symlink files once into `~/printer_data/config/pre_git_backup/`.
-- `rome/install.sh` & `rome/scripts/` — Symlink installer (`install.sh`), fresh-Pi host config bootstrapper (`scripts/bootstrap_pi_host.sh`), Pi branch-switch utility (`scripts/switch_branch.sh`), Windows calibration pull utility (`scripts/pull_calibration.ps1`), and Mainsail v2.20.0 macro-group deployer (`scripts/push_mainsail_ui.ps1`). All `*.sh` files must retain Unix LF line endings (`.gitattributes`).
+- `rome/install.sh` & `rome/scripts/` — Symlink installer (`install.sh`), fresh-Pi host config bootstrapper (`scripts/bootstrap_pi_host.sh`), Pi branch-switch utility (`scripts/switch_branch.sh`), Windows calibration & Mainsail UI pull utility (`scripts/pull_calibration.ps1` with optional `-AutoPush`), one-click Windows sync launcher (`scripts/sync_from_pi.cmd`), and Python-backed Mainsail v2.20.0 UI restorer/upserter (`scripts/push_mainsail_ui.ps1`, supporting full restore from `reference/mainsail_ui_state.json` and `-GroupsOnly`). All `*.sh` files must retain Unix LF line endings and `*.cmd` files retain Windows CRLF line endings (`.gitattributes`).
 
-### B. Host-Owned Files (Pi `pi@192.168.0.52` -> GitHub via `scripts/pull_calibration.ps1`)
-Kept as regular local (non-symlinked) files in `~/printer_data/config/` on the Pi and pulled into `rome/reference/` from Windows using `rome/scripts/pull_calibration.ps1`:
+### B. Host-Owned Files (Pi `pi@192.168.0.52` -> GitHub via `scripts/pull_calibration.ps1` / `scripts/sync_from_pi.cmd`)
+Kept as regular local (non-symlinked) files or Moonraker DB state on the Pi and pulled into `rome/reference/` from Windows using `rome/scripts/pull_calibration.ps1` (or double-clicking `rome/scripts/sync_from_pi.cmd` to pull, commit `reference/` only, and push to `origin` in one click):
 - `printer.cfg` — Bootstrap `[include customconfig.cfg]` + `[include custombeacon.cfg]`, `[heater_generic chamber_heater]` (`PB11`/`PF7`), `[temperature_sensor chamber_heater_core]` (`PF6`), `[input_shaper]`, `[extruder]`/`[heater_bed]` PID, `[idle_timeout]`, and Klipper `SAVE_CONFIG` block (`[beacon model default]`, paired `comp_*` meshes, `[skew_correction]`).
-- `ratos-variables.cfg` — RatOS 2.1.3 runtime calibration/state variables file (`nozzle_expansion_coefficient_t0`).
+- `ratos-variables.cfg` — RatOS 2.1.3 runtime calibration/state variables file (`nozzle_expansion_coefficient_t0`, `ratos_skew_profile`, and `pid_prof_*` multi-profile runtime hotend PID records; missing `pid_prof_*` records are seeded from `reference/ratos-variables.cfg` on fresh cards by `scripts/bootstrap_pi_host.sh` without overwriting local probe/IDEX offsets).
 - `moonraker.conf` — Local Moonraker service config, `[file_manager] enable_object_processing: True`, and `[update_manager rome]` (`primary_branch: ratos-2.1`).
+- `mainsail_ui_state.json` — Exported from Moonraker `http://192.168.0.52/server/database/item?namespace=mainsail` with volatile console history (`console.commandHistory` / `gcodehistory`) stripped and deterministically sorted 2-space JSON for full Mainsail UI layout restoration on fresh cards.
 - Keeping these files local on the Pi ensures Klipper `SAVE_CONFIG` and RatOS runtime calibration writes work without breaking symlinks or marking `~/rome` dirty. Auto-calibrated sections (PID, `input_shaper`, Beacon offsets and meshes) belong in `printer.cfg` rather than being duplicated in `printer_custom/`. Never commit passwords, API keys, tokens, webhooks, or private credentials.
 
 ### C. Upstream Reference Snapshots (Strictly Read-Only Workspace Folders)
@@ -33,16 +34,16 @@ Kept as regular local (non-symlinked) files in `~/printer_data/config/` on the P
 - Keep `rome/CODEBASE_MAP.md` synchronized whenever files, commands, macros, pins, or dependencies change.
 
 ## 4. Commenting & Documentation Standards
-- Comment every Python class, method, reactor callback, and G-code handler in `klipper_extra/rome.py` with its purpose, expected machine state, parameters, and side effects.
+- Comment every Python class, method, reactor callback, and G-code handler in `klipper_extra/rome.py` and `klipper_extra/pid_profiles.py` with its purpose, expected machine state, parameters, and side effects.
 - Comment every G-code macro and variable block edited in `klipper_macro/` and `printer_custom/` clearly, noting external callers if shared outside ROME.
 
-## 5. Python Diagnostic Output (`klipper_extra/rome.py`)
-- Wrap non-error diagnostic console/log messages in easy-to-disable boolean flags (for example `if DEBUG_LOAD:` or `if DEBUG_SYNC:`) using sequential numbered prefixes (such as `[ROME-DBG-01] ...`) via `self.gcode.respond_info(...)` so execution order and payloads can be verified and toggled off cleanly.
-- Provide or maintain an inspectable G-code status/debug helper command so current internal state variables can be queried from the Mainsail console on demand.
+## 5. Python Diagnostic Output (`klipper_extra/*.py`)
+- Wrap non-error diagnostic console/log messages in easy-to-disable boolean flags (for example `if DEBUG_LOAD:` in `rome.py` or `if self.debug_enabled:` / `DEBUG_pid_profiles` in `pid_profiles.py`) using sequential numbered prefixes (such as `[ROME-DBG-01] ...` or `[PID-DBG-01] ...`) via `self.gcode.respond_info(...)` so execution order and payloads can be verified and toggled off cleanly.
+- Provide or maintain an inspectable G-code status/debug helper command (`ROME_STATUS`, `PID_PROFILE_STATUS`, `PID_PROFILE_DEBUG`) so current internal state variables can be queried from the Mainsail console on demand.
 - Leave error and fault messages unwrapped so failures remain visible.
 
 ## 6. SuperSlicer 2.7 4-Feeder `START_PRINT` Contract (RatOS 2.1.3)
 - Full slicer G-code reference lives in `rome/reference/superslicer_ratos_2_1.md`. Use this single-line `START_PRINT` call in 4-extruder SuperSlicer 2.7 profiles (with `Emit temperature commands automatically` **unchecked**):
   ```gcode
-  START_PRINT EXTRUDER_TEMP={first_layer_temperature[0]},{first_layer_temperature[1]},{first_layer_temperature[2]},{first_layer_temperature[3]} EXTRUDER_OTHER_LAYER_TEMP={temperature[0]},{temperature[1]},{temperature[2]},{temperature[3]} BED_TEMP={first_layer_bed_temperature[initial_tool]} START_CHAMBER_TEMP={chamber_temperature[initial_tool]} CHAMBER_TEMP={chamber_temperature[initial_tool]} INITIAL_TOOL={initial_tool} TOTAL_LAYER_COUNT={total_layer_count} X0={first_layer_print_min[0]} Y0={first_layer_print_min[1]} X1={first_layer_print_max[0]} Y1={first_layer_print_max[1]} WIPE_TOWER={has_wipe_tower} WIPE_TOWER_X={wipe_tower_x} WIPE_TOWER_Y={wipe_tower_y} WIPE_TOWER_WIDTH={wipe_tower_width} WIPE_TOWER_ROTATION_ANGLE={wipe_tower_rotation_angle}
+  START_PRINT EXTRUDER_TEMP={first_layer_temperature[0]},{first_layer_temperature[1]},{first_layer_temperature[2]},{first_layer_temperature[3]} EXTRUDER_OTHER_LAYER_TEMP={temperature[0]},{temperature[1]},{temperature[2]},{temperature[3]} FAN_PCT={if fan_always_on[0]}{default_fan_speed[0]}{else}0{endif},{if fan_always_on[1]}{default_fan_speed[1]}{else}0{endif},{if fan_always_on[2]}{default_fan_speed[2]}{else}0{endif},{if fan_always_on[3]}{default_fan_speed[3]}{else}0{endif} BED_TEMP={first_layer_bed_temperature[initial_tool]} START_CHAMBER_TEMP={chamber_temperature[initial_tool]} CHAMBER_TEMP={chamber_temperature[initial_tool]} INITIAL_TOOL={initial_tool} TOTAL_LAYER_COUNT={total_layer_count} X0={first_layer_print_min[0]} Y0={first_layer_print_min[1]} X1={first_layer_print_max[0]} Y1={first_layer_print_max[1]} WIPE_TOWER={has_wipe_tower} WIPE_TOWER_X={wipe_tower_x} WIPE_TOWER_Y={wipe_tower_y} WIPE_TOWER_WIDTH={wipe_tower_width} WIPE_TOWER_ROTATION_ANGLE={wipe_tower_rotation_angle}
   ```

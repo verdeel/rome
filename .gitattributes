@@ -1,3 +1,3 @@
-# Preserve Unix LF line endings on Raspberry Pi shell scripts across Windows checkouts
+# Preserve Unix LF line endings on Raspberry Pi shell scripts and Windows CRLF on batch wrappers
 *.sh text eol=lf
-
+*.cmd text eol=crlf
