@@ -41,6 +41,10 @@ class ROME:
         self.heater_timeout_handler = None
         self.heater_timed_out = False
         self.saved_pause_extruder_temp = 0.0
+        self.last_loaded_temp = 0.0
+        self.configured_idle_timeout = 21600
+        self._idle_timeout_overridden = False
+        self._toolchange_state_saved = False
         self._orig_cancel_print_handler = None
         self._orig_resume_handler = None
         self.toolhead_filament_sensor = self.printer.lookup_object("filament_switch_sensor toolhead_filament_sensor")
@@ -69,6 +73,11 @@ class ROME:
             self.Filament_Cache.append(False)
 
         self.idle_timeout = self.config.getint('idle_timeout', 3600)
+        if self.config.has_section('idle_timeout'):
+            idle_sec = self.config.getsection('idle_timeout')
+            self.configured_idle_timeout = int(round(idle_sec.getfloat('timeout', 21600.0)))
+        else:
+            self.configured_idle_timeout = 21600
         self.heater_timeout = self.config.getfloat('heater_timeout', 600.0)
         self.unload_filament_after_print = self.config.getfloat('unload_filament_after_print', 1)
         self.wipe_tower_acceleration = self.config.getfloat('wipe_tower_acceleration', 5000.0)
@@ -123,6 +132,24 @@ class ROME:
         self.heater = self.extruder.get_heater()
         self.print_stats = self.printer.lookup_object('print_stats', None)
         self.pause_resume = self.printer.lookup_object('pause_resume', None)
+
+        cfg_obj = self.printer.lookup_object('configfile', None)
+        if cfg_obj is not None:
+            idle_cfg = getattr(cfg_obj, 'settings', {}).get('idle_timeout', {})
+            if isinstance(idle_cfg, dict) and 'timeout' in idle_cfg:
+                try:
+                    self.configured_idle_timeout = int(round(float(idle_cfg['timeout'])))
+                except (TypeError, ValueError):
+                    pass
+
+        save_vars = self.printer.lookup_object('save_variables', None)
+        if save_vars is not None:
+            raw_last_temp = (getattr(save_vars, 'allVariables', None) or {}).get('rome_last_loaded_temp', None)
+            if raw_last_temp is not None:
+                try:
+                    self.last_loaded_temp = float(raw_last_temp)
+                except (TypeError, ValueError):
+                    self.last_loaded_temp = 0.0
 
         if self.rome_setup == 1:
             for manual_stepper in self.printer.lookup_objects('manual_stepper'):
@@ -183,6 +210,118 @@ class ROME:
                 if DEBUG_STATE:
                     self.gcode.respond_info("[ROME-DBG-19] Wrapped RESUME with ROME pause-cleanup hook")
 
+    def get_status(self, eventtime):
+        """Return live ROME internal state for Klipper Jinja (`printer.rome`) and Moonraker subscriptions.
+        Expected machine state: Any (O(1) lock-free status dictionary).
+        Parameters: eventtime (float monotonic reactor timestamp).
+        Side effects: None."""
+        return {
+            "homed": bool(self.Homed),
+            "paused": bool(self.Paused),
+            "selected_filament": int(self.Selected_Filament),
+            "tool_count": int(self.tool_count),
+            "rome_setup": int(self.rome_setup),
+            "mode": str(self.mode),
+            "infinite_spool": bool(self.infinite_spool),
+            "runout_detected": bool(self.runout_detected),
+            "heater_timed_out": bool(self.heater_timed_out),
+            "saved_pause_extruder_temp": round(float(self.saved_pause_extruder_temp), 1),
+            "last_loaded_temp": round(float(self.last_loaded_temp), 1),
+            "configured_idle_timeout": int(self.configured_idle_timeout),
+            "filament_changes": int(self.Filament_Changes),
+            "ooze_ex_active": bool(self.is_ooze_ex_active()),
+            "armed_by_rome_start_print": bool(self._armed_by_rome_start_print),
+            "debug": {
+                "state": bool(DEBUG_STATE),
+                "accel": bool(DEBUG_ACCEL),
+                "ooze_ex": bool(DEBUG_OOZE_EX),
+                "load": bool(DEBUG_LOAD),
+                "sync": bool(DEBUG_SYNC),
+                "runout": bool(DEBUG_RUNOUT),
+            },
+        }
+
+    def _persist_last_loaded_temp(self, temp_c, reason=""):
+        """Persist `rome_last_loaded_temp` to `ratos-variables.cfg` via SAVE_VARIABLE when changed,
+        so startup recovery knows the required unload temperature across power loss or restarts.
+        Expected machine state: G-code execution context (`load_tool` or `pause_rome`).
+        Parameters: temp_c (float target C), reason (str caller label).
+        Side effects: Updates self.last_loaded_temp and writes ratos-variables.cfg when delta >= 0.1 C."""
+        min_ext = float(getattr(self.heater, 'min_extrude_temp', 170.0)) if self.heater is not None else 170.0
+        if float(temp_c) < min_ext:
+            return
+        rounded = round(float(temp_c), 1)
+        self.last_loaded_temp = rounded
+        save_vars = self.printer.lookup_object('save_variables', None)
+        if save_vars is None:
+            return
+        all_vars = getattr(save_vars, 'allVariables', None) or {}
+        existing = all_vars.get('rome_last_loaded_temp', None)
+        try:
+            if existing is not None and abs(float(existing) - rounded) < 0.1:
+                return
+        except (TypeError, ValueError):
+            pass
+        try:
+            self.gcode.run_script_from_command(
+                "SAVE_VARIABLE VARIABLE=rome_last_loaded_temp VALUE=%.1f" % (rounded,)
+            )
+            if DEBUG_STATE:
+                self.gcode.respond_info(
+                    "[ROME-DBG-25] Persisted rome_last_loaded_temp=%.1fC (%s)" % (rounded, reason or "update")
+                )
+        except Exception:
+            logging.warning("ROME: Unable to persist rome_last_loaded_temp=%.1f", rounded)
+
+    def _resolve_active_extrude_temp(self, default_temp):
+        """Return `max(default_temp, self.saved_pause_extruder_temp)` whenever `self.Paused` and
+        `self.saved_pause_extruder_temp > 0` so post-timeout reload/insert/eject operations never
+        attempt to push high-temp polymers (e.g. 265 C ASA/PC) at 225 C / 195 C.
+        Expected machine state: Any (idle, printing, or paused).
+        Parameters: default_temp (float fallback temperature in C).
+        Side effects: Emits [ROME-DBG-26] when paused temperature override raises target."""
+        resolved = float(default_temp)
+        if self.Paused and self.saved_pause_extruder_temp > 0.0:
+            if float(self.saved_pause_extruder_temp) > resolved:
+                resolved = float(self.saved_pause_extruder_temp)
+                if DEBUG_LOAD:
+                    self.gcode.respond_info(
+                        "[ROME-DBG-26] Preserving paused print temp %.1fC over fallback %.1fC"
+                        % (resolved, float(default_temp))
+                    )
+        if self.heater is not None:
+            min_ext = float(getattr(self.heater, 'min_extrude_temp', 170.0))
+            max_ext = float(getattr(self.heater, 'max_temp', 300.0))
+            resolved = max(min_ext, min(max_ext, resolved))
+        return resolved
+
+    def _restore_configured_idle_timeout(self, origin=""):
+        """Restore Klipper `[idle_timeout]` (`21600 s`) if `_PAUSE_ROME` lowered it to `3600 s`.
+        Expected machine state: Resume or per-print reset.
+        Side effects: Runs `SET_IDLE_TIMEOUT TIMEOUT=<configured_idle_timeout>`."""
+        if self._idle_timeout_overridden:
+            self._idle_timeout_overridden = False
+            timeout_val = int(self.configured_idle_timeout)
+            if timeout_val > 0:
+                self.gcode.run_script_from_command("SET_IDLE_TIMEOUT TIMEOUT=%d" % (timeout_val,))
+                if DEBUG_STATE:
+                    self.gcode.respond_info(
+                        "[ROME-DBG-28] Restored SET_IDLE_TIMEOUT TIMEOUT=%d (%s)" % (timeout_val, origin or "reset")
+                    )
+
+    def _restore_toolchange_gcode_state(self):
+        """Restore `ROME_TOOLCHANGE_state` (`MOVE=0`) and zero E so user `M220` speed factor overrides
+        and G90/M83 state survive `_UNLOAD_FROM_NOZZLE_TO_PARKING_POSITION`'s `M220 S100`.
+        Expected machine state: End or abort of `change_tool()`.
+        Side effects: Runs `RESTORE_GCODE_STATE NAME=ROME_TOOLCHANGE_state MOVE=0` + `G92 E0`."""
+        if self._toolchange_state_saved:
+            self._toolchange_state_saved = False
+            self.gcode.run_script_from_command("RESTORE_GCODE_STATE NAME=ROME_TOOLCHANGE_state MOVE=0\nG92 E0")
+            if DEBUG_STATE:
+                self.gcode.respond_info(
+                    "[ROME-DBG-27] Restored ROME_TOOLCHANGE_state (MOVE=0) and zeroed E"
+                )
+
     def _handle_wrapped_cancel_print(self, param):
         """Invoke RatOS's native CANCEL_PRINT handler, then clean up ROME per-print state."""
         try:
@@ -192,13 +331,15 @@ class ROME:
             self.reset_print_state(cancel=True, reset_infinite_spool=True, origin="CANCEL_PRINT")
 
     def _handle_wrapped_resume(self, param):
-        """Clear ROME pause/timeout state and reheat if ROME heater_timeout cooled the nozzle,
+        """Clear ROME pause/timeout state, restore configured idle_timeout, and reheat to full
+        `restore_temp` whenever ROME `heater_timeout` cooled or lowered the nozzle below `restore_temp`,
         then delegate to RatOS's native RESUME macro."""
         was_rome_paused = self.Paused
         timed_out = self.heater_timed_out
         restore_temp = self.saved_pause_extruder_temp
 
         self.disable_heater_timeout()
+        self._restore_configured_idle_timeout(origin="RESUME")
         self.Paused = False
         self.heater_timed_out = False
         self.saved_pause_extruder_temp = 0.0
@@ -206,7 +347,8 @@ class ROME:
 
         if was_rome_paused and timed_out and restore_temp > 0.0 and self.heater is not None:
             cur_target = float(getattr(self.heater, 'target_temp', 0.0) or 0.0)
-            if cur_target == 0.0:
+            cur_temp = float(getattr(self.heater, 'smoothed_temp', cur_target) or 0.0)
+            if cur_target < restore_temp or cur_temp < (restore_temp - 2.0):
                 self.gcode.respond_info(
                     "ROME: Restoring hotend temperature to %.1fC after pause heater timeout..." % (restore_temp,)
                 )
@@ -244,6 +386,8 @@ class ROME:
         if cancel or reset_infinite_spool:
             self.infinite_spool = False
         self.disable_heater_timeout()
+        self._restore_configured_idle_timeout(origin=origin)
+        self._toolchange_state_saved = False
         self.heater_timed_out = False
         self.saved_pause_extruder_temp = 0.0
         self.runout_detected = False
@@ -491,6 +635,7 @@ class ROME:
             cur_target = float(getattr(self.heater, 'target_temp', 0.0) or 0.0)
             if cur_target > 0.0:
                 self.saved_pause_extruder_temp = cur_target
+                self._persist_last_loaded_temp(cur_target, reason="pause_rome")
         self.heater_timed_out = False
         if not self.heater_timeout or self.heater_timeout <= 0:
             return
@@ -542,8 +687,15 @@ class ROME:
         self.gcode.register_command('ROME_STATUS', self.cmd_ROME_STATUS, desc=("Display current ROME internal state and sensor status"))
 
     def cmd_SELECT_TOOL(self, param):
-        """G-code SELECT_TOOL: sync specified feeder (1..tool_count), 0 (unselect all), or -1 (all)."""
+        """G-code SELECT_TOOL: sync specified feeder (1..tool_count), 0 (unselect all), or -1 (all, requires ALL=1)."""
         tool = param.get_int('TOOL', None, minval=-1, maxval=self.tool_count)
+        if tool == -1 and param.get_int('ALL', 0) == 0:
+            self.report_error(
+                "[SELECT_TOOL] Simultaneous %d-feeder sync (TOOL=-1) is blocked to prevent splitter jams. "
+                "Use TOOL=0 to unselect rear feeders, TOOL=1..%d for a single feeder, or TOOL=-1 ALL=1 to force."
+                % (self.tool_count, self.tool_count)
+            )
+            return
         if not self.validate_tool_index(tool, allow_zero=True, allow_all=True, context="SELECT_TOOL"):
             return
         self.select_tool(tool)
@@ -652,6 +804,12 @@ class ROME:
                 self.uncache_all()
 
         self.gcode.run_script_from_command("M107")
+        if self.printer.lookup_object("gcode_macro _CHAMBER_HEATER_ON", None) is not None:
+            self.gcode.run_script_from_command(
+                "SET_GCODE_VARIABLE MACRO=_CHAMBER_HEATER_ON VARIABLE=chamber_temp VALUE=0"
+            )
+        if self.printer.lookup_object("gcode_macro _CHAMBER_HEATER_EXTRA_FAN_OFF", None) is not None:
+            self.gcode.run_script_from_command("_CHAMBER_HEATER_EXTRA_FAN_OFF")
         if self.printer.lookup_object("skew_correction", None) is not None:
             self.gcode.run_script_from_command("SET_SKEW CLEAR=1")
         if self.printer.lookup_object("gcode_macro _SKEW_RESET_BYPASS_AFTER_PRINT", None) is not None:
@@ -732,8 +890,8 @@ class ROME:
             % (self.get_print_state(), self.Homed, self.Paused, self.Selected_Filament, self.tool_count, self.rome_setup),
             "mode=%s | cmd_origin=%s | armed_by_rome_start_print=%s | filament_changes=%d | infinite_spool=%s | runout_detected=%s"
             % (self.mode, self.cmd_origin, self._armed_by_rome_start_print, self.Filament_Changes, self.infinite_spool, self.runout_detected),
-            "heater_timed_out=%s | saved_pause_extruder_temp=%.1f"
-            % (self.heater_timed_out, self.saved_pause_extruder_temp),
+            "heater_timed_out=%s | saved_pause_extruder_temp=%.1f | last_loaded_temp=%.1f | configured_idle_timeout=%d"
+            % (self.heater_timed_out, self.saved_pause_extruder_temp, self.last_loaded_temp, self.configured_idle_timeout),
             "cooling_tube=(retract=%.2f, length=%.2f, park_retract=%.2f, extra_load=%.2f)"
             % (self.cooling_tube_retraction, self.cooling_tube_length, self.parking_pos_retraction, self.extra_loading_move),
             "use_ooze_ex=%s | wipe_tower_configured=%s | wipe_tower_enabled=%s | ooze_ex_active=%s"
@@ -835,9 +993,12 @@ class ROME:
 
         if temp > 0:
             self.extruder_set_temperature(temp, True)
-        elif not self.extruder_can_extrude():
-            self.respond("Hotend too cold!")
-            self.extruder_set_temperature(self.heater.min_extrude_temp + 25, True)
+        else:
+            unload_temp = self._resolve_active_extrude_temp(self.heater.min_extrude_temp + 25)
+            cur_target = float(getattr(self.heater, 'target_temp', 0.0) or 0.0) if self.heater is not None else 0.0
+            if not self.extruder_can_extrude() or (self.Paused and self.saved_pause_extruder_temp > 0.0 and cur_target < unload_temp):
+                self.respond("Hotend too cold!")
+                self.extruder_set_temperature(unload_temp, True)
 
         if self.toolhead_filament_sensor_triggered():
             if 1 <= self.Selected_Filament <= self.tool_count:
@@ -950,8 +1111,9 @@ class ROME:
 
         # check hotend temperature
         if not self.extruder_can_extrude():
-            self.respond("Preheat Nozzle to " + str(self.heater.min_extrude_temp + 30))
-            self.extruder_set_temperature(self.heater.min_extrude_temp + 30, True)
+            home_temp = self._resolve_active_extrude_temp(self.heater.min_extrude_temp + 30)
+            self.respond("Preheat Nozzle to " + str(home_temp))
+            self.extruder_set_temperature(home_temp, True)
 
         # check extruder
         if self.toolhead_filament_sensor_triggered():
@@ -1059,10 +1221,13 @@ class ROME:
         self.respond("Filament inserted on feeder " + str(tool) + "...")
 
         # Klipper's PrinterExtruder still enforces min_extrude_temp on G0 E moves even while its
-        # main stepper is detached from MOTION_QUEUE.
-        if not self.extruder_can_extrude():
-            self.respond("Heating up nozzle to 225")
-            self.extruder_set_temperature(225, True)
+        # main stepper is detached from MOTION_QUEUE. Preserve paused print temperature (C-01).
+        insert_temp = self._resolve_active_extrude_temp(225.0)
+        cur_target = float(getattr(self.heater, 'target_temp', 0.0) or 0.0) if self.heater is not None else 0.0
+        min_ext = float(getattr(self.heater, 'min_extrude_temp', 170.0)) if self.heater is not None else 170.0
+        if not self.extruder_can_extrude() or cur_target < min_ext or (self.Paused and self.saved_pause_extruder_temp > 0.0 and cur_target < insert_temp):
+            self.respond("Heating up nozzle to " + str(insert_temp))
+            self.extruder_set_temperature(insert_temp, True)
 
         self.select_tool(tool)
         segment_mm = (self.toolhead_sensor_to_bowden_parking_mm - 50.0) / 6.0
@@ -1108,10 +1273,12 @@ class ROME:
 
         self.respond("Ejecting filament " + str(tool))
 
-        if not self.extruder_can_extrude():
+        eject_temp = self._resolve_active_extrude_temp(225.0)
+        cur_target = float(getattr(self.heater, 'target_temp', 0.0) or 0.0) if self.heater is not None else 0.0
+        if not self.extruder_can_extrude() or (self.Paused and self.saved_pause_extruder_temp > 0.0 and cur_target < eject_temp):
             self.respond("Hotend too cold!")
-            self.respond("Heating up nozzle to 225")
-            self.extruder_set_temperature(225, True)
+            self.respond("Heating up nozzle to " + str(eject_temp))
+            self.extruder_set_temperature(eject_temp, True)
 
         self.select_tool(tool)
         seg_mm = (self.toolhead_sensor_to_bowden_parking_mm + 250.0) / 10.0
@@ -1234,6 +1401,7 @@ class ROME:
         self.respond("PRE LOAD_TOOL")
 
         if not self.load_tool(tool + 1, -1, self.use_filament_caching):
+            self._restore_toolchange_gcode_state()
             self.restore_previous_accel()
             # send notification
             self.gcode.run_script_from_command('_EXTRUDER_ERROR EXTRUDER=' + str(tool))
@@ -1267,11 +1435,11 @@ class ROME:
         #if temp > 0:
         #    self.extruder_set_temperature(temp - 10, True)
       
-        # check hotend temperature
-        if not self.extruder_can_extrude():
-            #self.respond("Hotend too cold!")
-            #self.respond("Heat up nozzle to " + str(self.heater.min_extrude_temp + 15))
-            self.extruder_set_temperature(self.heater.min_extrude_temp + 25, True)
+        # check hotend temperature (preserve paused high-temp target when recovering from heater_timeout, C-01)
+        load_fallback_temp = self._resolve_active_extrude_temp(self.heater.min_extrude_temp + 25)
+        cur_target = float(getattr(self.heater, 'target_temp', 0.0) or 0.0) if self.heater is not None else 0.0
+        if not self.extruder_can_extrude() or (self.Paused and self.saved_pause_extruder_temp > 0.0 and cur_target < load_fallback_temp):
+            self.extruder_set_temperature(load_fallback_temp, True)
             
         # enable filament sensor
         self.enable_toolhead_filament_sensor()
@@ -1375,6 +1543,10 @@ class ROME:
 
         # success
         
+        # Persist active extrusion temperature for post-reboot / cold-cancel startup recovery (C-01 / C-04)
+        loaded_target = float(temp) if temp > 0 else (float(getattr(self.heater, 'target_temp', 0.0) or 0.0) if self.heater is not None else 0.0)
+        self._persist_last_loaded_temp(loaded_target, reason="load_tool_F%d" % (tool,))
+
         self.respond("Tool " + str(tool) + " loaded")
 
         # send notification
@@ -1459,7 +1631,9 @@ class ROME:
             self.before_change_rome_slicer()
 
     def after_change(self):
-        """Restore pre-toolchange M204 acceleration, disable toolhead runout sensor, and notify."""
+        """Restore pre-toolchange G-code state (`M220`, `G90`/`M83`), restore M204 acceleration,
+        disable toolhead runout sensor, and notify."""
+        self._restore_toolchange_gcode_state()
         self.restore_previous_accel()
         self.disable_toolhead_filament_sensor()
 
@@ -1474,6 +1648,7 @@ class ROME:
         """Save toolchange state in ROME_TOOLCHANGE_state (separate from RatOS PAUSE_state),
         compute clamped wipe-tower ooze_ex X target if configured, set M204, and retract 2 mm."""
         self.gcode.run_script_from_command('SAVE_GCODE_STATE NAME=ROME_TOOLCHANGE_state')
+        self._toolchange_state_saved = True
         self.exchange_old_position = self.toolhead.get_position()
 
         if self.is_ooze_ex_active():
@@ -1518,6 +1693,7 @@ class ROME:
     def before_change_rome_slicer(self):
         """Save toolchange state in ROME_TOOLCHANGE_state and apply wipe-tower M204 acceleration."""
         self.gcode.run_script_from_command('SAVE_GCODE_STATE NAME=ROME_TOOLCHANGE_state')
+        self._toolchange_state_saved = True
         self.exchange_old_position = self.toolhead.get_position()
         self.save_and_set_wipe_tower_accel()
         
@@ -2004,6 +2180,8 @@ class ROME:
         self.Paused = True
         if self.heater_timeout > 0:
             self.enable_heater_timeout()
+        if self.idle_timeout > 0:
+            self._idle_timeout_overridden = True
         if DEBUG_STATE:
             self.gcode.respond_info(
                 "[ROME-DBG-18] Engaging _PAUSE_ROME (idle_timeout=%d, heater_timeout=%.1f)"
