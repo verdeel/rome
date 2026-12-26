@@ -4,34 +4,44 @@ High-density architecture reference for the unified `rome/` repository (V-Core 3
 
 ---
 
-## 1. Repository vs. Live Printer Layout
+## 1. Repository vs. Live Printer Layout & Two-Way File Ownership
 
-Live backup reference: `rc3_snapshot_ref/config/` (strictly read-only snapshot of `~/printer_data/config/`).
+Default live printer SSH host: `pi@192.168.0.52` (`~/printer_data/config/` and `~/rome/`).
 Moonraker tracks `~/rome` (`origin: https://github.com/verdeel/rome.git`, branch `main`, `install_script: install.sh`, `managed_services: klipper`).
 
-Before replacing any local non-symlink file in `~/printer_data/config/` (or `~/printer_data/config/rome/{extruder_feeder,mmu_splitter}.cfg`), `install.sh` copies it **once** into `~/printer_data/config/pre_git_backup/` (preserving existing backups on re-runs).
+### Two-Way Ownership Boundaries
+1. **IDE-Owned (`Visual Studio -> GitHub -> Pi via symlinks`):**
+   `klipper_extra/rome.py`, `klipper_macro/`, `printer_custom/`, `install.sh`, and `scripts/` (`.gitattributes` enforces LF on `*.sh`). Edited in Visual Studio and deployed to `pi@192.168.0.52` via Mainsail Update Manager or `bash ~/rome/scripts/switch_branch.sh [branch]`. Before replacing any local non-symlink file in `~/printer_data/config/` (or `~/printer_data/config/rome/{extruder_feeder,mmu_splitter}.cfg`), `install.sh` copies it **once** into `~/printer_data/config/pre_git_backup/`.
+2. **Host-Owned (`Pi pi@192.168.0.52 -> GitHub via scripts/pull_calibration.ps1`):**
+   `printer.cfg`, `ratos-variables.cfg` (optional on RC3, present on RatOS 2.1.0+), and `moonraker.conf`. Kept as regular local files in `~/printer_data/config/` so Klipper `SAVE_CONFIG` and RatOS runtime calibration writes never break symlinks or dirty `~/rome`. Auto-calibrated values (PID, `input_shaper`, Beacon offsets and meshes) stay in `printer.cfg` rather than being duplicated in `printer_custom/`. Pulled into `rome/reference/` from Windows via `.\rome\scripts\pull_calibration.ps1` (default `-PiHost "pi@192.168.0.52"`) and reviewed in Visual Studio Git Changes before committing.
+3. **Upstream Reference Snapshots (Read-Only Workspace Baselines):**
+   Workspace directories outside `rome/` — `rc3_snapshot_ref/config/` and future `ratos_2_1_ref/` — are strictly read-only baselines for diffing RatOS upgrades.
 
-| Repository Source (`rome/`) | Live Printer Target (`~/...`) | Deploy Mode (`install.sh`) | Notes |
+| Repository Source (`rome/`) | Live Printer Target (`~/...`) | Ownership & Sync Mode | Notes |
 | :--- | :--- | :--- | :--- |
-| `klipper_extra/rome.py` | `klipper/klippy/extras/rome.py` | `ln -sf` symlink | Klipper `[rome]` Python extra module |
-| `printer_custom/customconfig.cfg` | `printer_data/config/customconfig.cfg` | `ln -sf` (backup once) | RatOS vars, Z-remap, dryer, forked `START_PRINT`/`_START_PRINT_BED_MESH` |
-| `printer_custom/custommacros.cfg` | `printer_data/config/custommacros.cfg` | `ln -sf` (backup once) | `SET_PA` (baseline + filament PA sync), `DUMP_VARIABLES`, `TIP_FORMING` |
-| `printer_custom/customutils.cfg` | `printer_data/config/customutils.cfg` | `ln -sf` (backup once) | `_USER_START_PRINT*`, chamber hooks, `DRYING`, `gradual_cooldown` |
-| `printer_custom/custombeacon.cfg` | `printer_data/config/custombeacon.cfg` | `ln -sf` (backup once) | Beacon scan/profile helpers, `ASA/PLA_PREHEAT`, heatsoak toggles |
-| `printer_custom/buttons.cfg` | `printer_data/config/buttons.cfg` | `ln -sf` (backup once) | Physical `gcode_button` on `!PG15` (`RESUME` when paused, `DRYING` when idle) |
-| `printer_custom/rome.cfg` | `printer_data/config/rome.cfg` | `ln -sf` (backup once) | Active ROME overrides (F1/F2/toolhead sensors, hooks, unload, `[rome]` incl. `wipe_tower_acceleration: 10000`) |
-| `printer_custom/crowsnest.conf` | `printer_data/config/crowsnest.conf` | `ln -sf` (backup once) | Webcam daemon config (`log_level: quiet`, `delete_log: true`); restarts `crowsnest` |
-| `klipper_macro/extruder_feeder.cfg` | `printer_data/config/rome/extruder_feeder.cfg` | `ln -sf` (backup once) | Active 4-feeder setup (`tool_count: 4`, feeders 1–4, F1–F4 sensors) |
-| `klipper_macro/mmu_splitter.cfg` | `printer_data/config/rome/mmu_splitter.cfg` | `ln -sf` (backup once) | Inactive MMU splitter mode (`tool_count: 5`, `rome_setup: 1`) |
-| `klipper_macro/base/{config,macros}.cfg` | `printer_data/config/rome/base/` | `ln -sf` symlink | `[rome]` base defaults + UI/RatOS/pause/notification macros |
-| `klipper_macro/extruder/{base,orbiter_504,orbiter_1004}.cfg` | `printer_data/config/rome/extruder/` | `ln -sf` symlink | Toolhead `[extruder]` limits + TMC2209 current |
-| `klipper_macro/feeder/feeder_{1,2}_orbiter_{504,1004}.cfg` | `printer_data/config/rome/feeder/` | `ln -sf` symlink | Base F1/F2 stepper defs (overridden in `extruder_feeder.cfg`) |
-| `klipper_macro/hotends/{chc_pro,rapido_hf,rapido_uhf}.cfg` | `printer_data/config/rome/hotends/` | `ln -sf` symlink | Hotend unload sequences & distances |
-| `klipper_macro/mmu/{idler,pulley}.cfg` | `printer_data/config/rome/mmu/` | `ln -sf` symlink | Unused unless `mmu_splitter.cfg` is enabled |
-| `klipper_macro/sensors/{toolhead,f1,f2,y1,y2}.cfg` | `printer_data/config/rome/sensors/` | `ln -sf` symlink | Default sensor pins (`toolhead.cfg` overridden by `rome.cfg`) |
-| `klipper_macro/rome.cfg` | *(template only — not deployed)* | Not linked | Reconciled fallback template; live `rome.cfg` comes from `printer_custom/` |
-| `reference/printer.cfg` | *(local on Pi — not linked)* | Disaster recovery only | Sanitized reference copy; Pi keeps local `printer.cfg` for `SAVE_CONFIG` |
-| `reference/moonraker.conf` | *(local on Pi — not linked)* | Disaster recovery only | Sanitized reference copy (`enable_object_processing: True`, RFC 1918 LAN CIDRs) |
+| `klipper_extra/rome.py` | `klipper/klippy/extras/rome.py` | IDE-owned (`ln -sf` symlink) | Klipper `[rome]` Python extra module |
+| `printer_custom/customconfig.cfg` | `printer_data/config/customconfig.cfg` | IDE-owned (`ln -sf`, backup once) | RatOS vars, Z-remap, dryer, forked `START_PRINT`/`_START_PRINT_BED_MESH` |
+| `printer_custom/custommacros.cfg` | `printer_data/config/custommacros.cfg` | IDE-owned (`ln -sf`, backup once) | `SET_PA` (baseline + filament PA sync), `DUMP_VARIABLES`, `TIP_FORMING` |
+| `printer_custom/customutils.cfg` | `printer_data/config/customutils.cfg` | IDE-owned (`ln -sf`, backup once) | `_USER_START_PRINT*`, chamber hooks, `DRYING`, `gradual_cooldown`, `_pi_cooling_watchdog` |
+| `printer_custom/custombeacon.cfg` | `printer_data/config/custombeacon.cfg` | IDE-owned (`ln -sf`, backup once) | Beacon scan/profile helpers, `ASA/PLA_PREHEAT`, heatsoak toggles |
+| `printer_custom/buttons.cfg` | `printer_data/config/buttons.cfg` | IDE-owned (`ln -sf`, backup once) | Physical `gcode_button` on `!PG15` (`RESUME` when paused, `DRYING` when idle) |
+| `printer_custom/rome.cfg` | `printer_data/config/rome.cfg` | IDE-owned (`ln -sf`, backup once) | Active ROME overrides (F1/F2/toolhead sensors, hooks, unload, `[rome]` incl. `wipe_tower_acceleration: 10000`) |
+| `printer_custom/crowsnest.conf` | `printer_data/config/crowsnest.conf` | IDE-owned (`ln -sf`, backup once) | Webcam daemon config (`log_level: quiet`, `delete_log: true`); restarts `crowsnest` |
+| `klipper_macro/extruder_feeder.cfg` | `printer_data/config/rome/extruder_feeder.cfg` | IDE-owned (`ln -sf`, backup once) | Active 4-feeder setup (`tool_count: 4`, feeders 1–4, F1–F4 sensors) |
+| `klipper_macro/mmu_splitter.cfg` | `printer_data/config/rome/mmu_splitter.cfg` | IDE-owned (`ln -sf`, backup once) | Inactive MMU splitter mode (`tool_count: 5`, `rome_setup: 1`) |
+| `klipper_macro/base/{config,macros}.cfg` | `printer_data/config/rome/base/` | IDE-owned (`ln -sf` symlink) | `[rome]` base defaults + UI/RatOS/pause/notification macros |
+| `klipper_macro/extruder/{base,orbiter_504,orbiter_1004}.cfg` | `printer_data/config/rome/extruder/` | IDE-owned (`ln -sf` symlink) | Toolhead `[extruder]` limits + TMC2209 current |
+| `klipper_macro/feeder/feeder_{1,2}_orbiter_{504,1004}.cfg` | `printer_data/config/rome/feeder/` | IDE-owned (`ln -sf` symlink) | Base F1/F2 stepper defs (overridden in `extruder_feeder.cfg`) |
+| `klipper_macro/hotends/{chc_pro,rapido_hf,rapido_uhf}.cfg` | `printer_data/config/rome/hotends/` | IDE-owned (`ln -sf` symlink) | Hotend unload sequences & distances |
+| `klipper_macro/mmu/{idler,pulley}.cfg` | `printer_data/config/rome/mmu/` | IDE-owned (`ln -sf` symlink) | Unused unless `mmu_splitter.cfg` is enabled |
+| `klipper_macro/sensors/{toolhead,f1,f2,y1,y2}.cfg` | `printer_data/config/rome/sensors/` | IDE-owned (`ln -sf` symlink) | Default sensor pins (`toolhead.cfg` overridden by `rome.cfg`) |
+| `klipper_macro/rome.cfg` | *(template only — not deployed)* | IDE-owned (not linked) | Reconciled fallback template; live `rome.cfg` comes from `printer_custom/` |
+| `install.sh` | `rome/install.sh` | IDE-owned (LF bash) | Backs up non-symlink files once, refreshes symlinks, restarts `klipper`/`crowsnest` |
+| `scripts/switch_branch.sh` | `rome/scripts/switch_branch.sh` | IDE-owned (LF bash) | Verifies clean `~/rome`, fetches/checks out branch, fast-forwards, runs `install.sh` |
+| `scripts/pull_calibration.ps1` | *(run on Windows workstation)* | IDE-owned (PowerShell) | Pulls host-owned files from `pi@192.168.0.52` into `rome/reference/` via `scp` |
+| `reference/printer.cfg` | `printer_data/config/printer.cfg` *(local)* | Host-owned (`scp` pull) | Bootstrap includes + `SAVE_CONFIG`; kept local on Pi so `SAVE_CONFIG` stays writable |
+| `reference/moonraker.conf` | `printer_data/config/moonraker.conf` *(local)* | Host-owned (`scp` pull) | `[update_manager rome]`, `enable_object_processing: True`, RFC 1918 LAN CIDRs |
+| `reference/ratos-variables.cfg` *(when present)* | `printer_data/config/ratos-variables.cfg` *(local)* | Host-owned (`scp` pull, optional) | RatOS runtime calibration variables (absent on RC3; pulled automatically on 2.1.0+) |
 
 ---
 

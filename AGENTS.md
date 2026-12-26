@@ -1,12 +1,25 @@
 ﻿# ROME & V-Core 3.1 Workspace Rules
 
-## 1. Folder Boundaries
-- `rc3_snapshot_ref/` is a strictly read-only backup of the live printer `printer_data/config/` directory. Do not edit, rename, or delete any file inside `rc3_snapshot_ref/`.
-- Editable source files live inside `rome/` (our unified V-Core 3.1 + ROME repository):
-  - `rome/klipper_extra/` — Klipper Python extra (`rome.py`), symlinked into `~/klipper/klippy/extras/`.
-  - `rome/klipper_macro/` — ROME base, feeder, hotend, sensor, and MMU configs, symlinked into `~/printer_data/config/rome/`.
-  - `rome/printer_custom/` — Active V-Core 3.1 printer & service overrides (`customconfig.cfg`, `custommacros.cfg`, `customutils.cfg`, `custombeacon.cfg`, `buttons.cfg`, `rome.cfg`, `crowsnest.conf`), symlinked into `~/printer_data/config/` by `install.sh` after backing up any existing local non-symlink files once into `~/printer_data/config/pre_git_backup/`.
-  - `rome/reference/` — Sanitized disaster-recovery snapshots of `printer.cfg` and `moonraker.conf` (never symlinked by `install.sh`). Keep `printer.cfg` local on the Pi so Klipper `SAVE_CONFIG` stays writable. Never commit passwords, API keys, tokens, webhooks, or private credentials.
+## 1. Folder Boundaries & Two-Way File Ownership
+
+Default live printer SSH host: `pi@192.168.0.52` (`~/printer_data/config/` and `~/rome/`).
+
+### A. IDE-Owned Files (Visual Studio -> GitHub -> Pi via Symlinks)
+Edited in Visual Studio, committed to GitHub, and deployed to the Pi (`pi@192.168.0.52`) via Mainsail Update Manager or `bash ~/rome/scripts/switch_branch.sh`:
+- `rome/klipper_extra/` — Klipper Python extra (`rome.py`), symlinked into `~/klipper/klippy/extras/`.
+- `rome/klipper_macro/` — ROME base, feeder, hotend, sensor, and MMU configs, symlinked into `~/printer_data/config/rome/`.
+- `rome/printer_custom/` — Active V-Core 3.1 printer & service overrides (`customconfig.cfg`, `custommacros.cfg`, `customutils.cfg`, `custombeacon.cfg`, `buttons.cfg`, `rome.cfg`, `crowsnest.conf`), symlinked into `~/printer_data/config/` by `install.sh` after backing up any existing local non-symlink files once into `~/printer_data/config/pre_git_backup/`.
+- `rome/install.sh` & `rome/scripts/` — Deployment script, Windows calibration pull utility (`scripts/pull_calibration.ps1`), and Pi branch-switch utility (`scripts/switch_branch.sh`). All `*.sh` files must retain Unix LF line endings (`.gitattributes`).
+
+### B. Host-Owned Files (Pi `pi@192.168.0.52` -> GitHub via `scripts/pull_calibration.ps1`)
+Kept as regular local (non-symlinked) files in `~/printer_data/config/` on the Pi and pulled into `rome/reference/` from Windows using `rome/scripts/pull_calibration.ps1`:
+- `printer.cfg` — Bootstrap `[include]` chain and Klipper `SAVE_CONFIG` block.
+- `ratos-variables.cfg` — RatOS runtime calibration/state variables file (optional on RC3; standard on RatOS 2.1.0+).
+- `moonraker.conf` — Local Moonraker service config and `[update_manager rome]` tracking settings.
+- Keeping these files local on the Pi ensures Klipper `SAVE_CONFIG` and RatOS runtime calibration writes work without breaking symlinks or marking `~/rome` dirty. Auto-calibrated sections (PID, `input_shaper`, Beacon offsets and meshes) belong in `printer.cfg` rather than being duplicated in `printer_custom/`. Never commit passwords, API keys, tokens, webhooks, or private credentials.
+
+### C. Upstream Reference Snapshots (Strictly Read-Only Workspace Folders)
+- Workspace folders outside `rome/` — such as `rc3_snapshot_ref/` (live RC3 `printer_data/config/` backup) and future `ratos_2_1_ref/` — are strictly read-only baselines used for diffing RatOS upgrades. Do not edit, rename, or delete any file inside `rc3_snapshot_ref/` or future `*_ref/` folders.
 
 ## 2. Shared Macros, `SAVE_CONFIG` Boundaries & Non-Breaking Changes
 - Several macros, variables, pins, and hooks in `rome/printer_custom/` (`custom*.cfg`, `buttons.cfg`, `rome.cfg`) and live `printer.cfg` are shared between ROME and unrelated printer features.
