@@ -1,0 +1,950 @@
+{
+  "console": {
+    "height": 500
+  },
+  "control": {
+    "extruder": {
+      "feedamount": 50,
+      "feedrate": 5
+    },
+    "selectedCrossStep": 3,
+    "style": "cross"
+  },
+  "dashboard": {
+    "control": {
+      "useCross": true
+    },
+    "desktopLayout1": [
+      {
+        "name": "zoffset",
+        "visible": true
+      },
+      {
+        "name": "control",
+        "visible": true
+      },
+      {
+        "name": "printsettings",
+        "visible": true
+      },
+      {
+        "name": "machine-settings",
+        "visible": true
+      },
+      {
+        "name": "miscellaneous",
+        "visible": true
+      }
+    ],
+    "desktopLayout2": [
+      {
+        "name": "temperature",
+        "visible": true
+      },
+      {
+        "name": "miniconsole",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_5752c70d-d04e-4d3b-a775-c7536704806b",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_80a09b03-74ed-4256-a255-4075dfd7e92b",
+        "visible": false
+      },
+      {
+        "name": "macrogroup_900d9140-9b24-4c9e-a022-f75c68f287f2",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_301c19bd-632e-41d1-a8ea-3b131eccbfa0",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_e948fe60-88b9-4f8b-9ccd-c28fa357926b",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130001-5643-4f52-8213-000000000001",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130002-5643-4f52-8213-000000000002",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130003-5643-4f52-8213-000000000003",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130004-5643-4f52-8213-000000000004",
+        "visible": true
+      }
+    ],
+    "mobileLayout": [
+      {
+        "name": "zoffset",
+        "visible": true
+      },
+      {
+        "name": "control",
+        "visible": true
+      },
+      {
+        "name": "printsettings",
+        "visible": true
+      },
+      {
+        "name": "machine-settings",
+        "visible": true
+      },
+      {
+        "name": "miscellaneous",
+        "visible": true
+      },
+      {
+        "name": "temperature",
+        "visible": true
+      },
+      {
+        "name": "miniconsole",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_5752c70d-d04e-4d3b-a775-c7536704806b",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_80a09b03-74ed-4256-a255-4075dfd7e92b",
+        "visible": false
+      },
+      {
+        "name": "macrogroup_900d9140-9b24-4c9e-a022-f75c68f287f2",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_301c19bd-632e-41d1-a8ea-3b131eccbfa0",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_e948fe60-88b9-4f8b-9ccd-c28fa357926b",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130001-5643-4f52-8213-000000000001",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130002-5643-4f52-8213-000000000002",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130003-5643-4f52-8213-000000000003",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130004-5643-4f52-8213-000000000004",
+        "visible": true
+      }
+    ],
+    "nonExpandPanels": {
+      "desktop": [],
+      "mobile": [],
+      "tablet": [],
+      "widescreen": []
+    },
+    "tabletLayout1": [
+      {
+        "name": "zoffset",
+        "visible": true
+      },
+      {
+        "name": "control",
+        "visible": true
+      },
+      {
+        "name": "printsettings",
+        "visible": true
+      },
+      {
+        "name": "machine-settings",
+        "visible": true
+      },
+      {
+        "name": "miscellaneous",
+        "visible": true
+      }
+    ],
+    "tabletLayout2": [
+      {
+        "name": "temperature",
+        "visible": true
+      },
+      {
+        "name": "miniconsole",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_5752c70d-d04e-4d3b-a775-c7536704806b",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_80a09b03-74ed-4256-a255-4075dfd7e92b",
+        "visible": false
+      },
+      {
+        "name": "macrogroup_900d9140-9b24-4c9e-a022-f75c68f287f2",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_301c19bd-632e-41d1-a8ea-3b131eccbfa0",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_e948fe60-88b9-4f8b-9ccd-c28fa357926b",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130001-5643-4f52-8213-000000000001",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130002-5643-4f52-8213-000000000002",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130003-5643-4f52-8213-000000000003",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130004-5643-4f52-8213-000000000004",
+        "visible": true
+      }
+    ],
+    "widescreenLayout1": [
+      {
+        "name": "zoffset",
+        "visible": true
+      },
+      {
+        "name": "control",
+        "visible": true
+      },
+      {
+        "name": "miscellaneous",
+        "visible": true
+      }
+    ],
+    "widescreenLayout3": [
+      {
+        "name": "macrogroup_5752c70d-d04e-4d3b-a775-c7536704806b",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_80a09b03-74ed-4256-a255-4075dfd7e92b",
+        "visible": false
+      },
+      {
+        "name": "macrogroup_900d9140-9b24-4c9e-a022-f75c68f287f2",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_301c19bd-632e-41d1-a8ea-3b131eccbfa0",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_e948fe60-88b9-4f8b-9ccd-c28fa357926b",
+        "visible": true
+      },
+      {
+        "name": "miniconsole",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130001-5643-4f52-8213-000000000001",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130002-5643-4f52-8213-000000000002",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130003-5643-4f52-8213-000000000003",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130004-5643-4f52-8213-000000000004",
+        "visible": true
+      }
+    ]
+  },
+  "gcodeViewer": {
+    "klipperCache": {
+      "axis_maximum": [
+        400,
+        400,
+        400,
+        0
+      ],
+      "axis_minimum": [
+        0,
+        0,
+        -5,
+        0
+      ],
+      "kinematics": "corexy"
+    }
+  },
+  "general": {
+    "displayCancelPrint": true,
+    "displayZOffsetStandby": true,
+    "printername": "RatOS"
+  },
+  "initVersion": "2.12.0",
+  "macros": {
+    "hiddenMacros": [],
+    "macrogroups": {
+      "301c19bd-632e-41d1-a8ea-3b131eccbfa0": {
+        "color": "warning",
+        "colorCustom": "#ef4444",
+        "macros": [
+          {
+            "color": "group",
+            "name": "ENABLE_DEBUG",
+            "pos": 1,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "DISABLE_DEBUG",
+            "pos": 2,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "SET_CENTER_KINEMATIC_POSITION",
+            "pos": 3,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          }
+        ],
+        "name": "Debug",
+        "showInPause": true,
+        "showInPrinting": true,
+        "showInStandby": true
+      },
+      "5752c70d-d04e-4d3b-a775-c7536704806b": {
+        "color": "primary",
+        "colorCustom": "#0ea5e9",
+        "macros": [
+          {
+            "color": "group",
+            "name": "LOAD_FILAMENT",
+            "pos": 1,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "UNLOAD_FILAMENT",
+            "pos": 2,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "JOIN_SPOOLS",
+            "pos": 3,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "COLD_PULL",
+            "pos": 4,
+            "showInPause": true,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "M600",
+            "pos": 5,
+            "showInPause": true,
+            "showInPrinting": false,
+            "showInStandby": true
+          }
+        ],
+        "name": "Filament",
+        "showInPause": true,
+        "showInPrinting": true,
+        "showInStandby": true
+      },
+      "80a09b03-74ed-4256-a255-4075dfd7e92b": {
+        "color": "custom",
+        "colorCustom": "#84cc16",
+        "macros": [
+          {
+            "color": "group",
+            "name": "CHAMBER_FILTER_ON",
+            "pos": 1,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "CHAMBER_FILTER_OFF",
+            "pos": 2,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "CHAMBER_HEATER_ON",
+            "pos": 3,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "CHAMBER_HEATER_ON",
+            "pos": 4,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          }
+        ],
+        "name": "Chamber",
+        "showInPause": false,
+        "showInPrinting": false,
+        "showInStandby": false
+      },
+      "900d9140-9b24-4c9e-a022-f75c68f287f2": {
+        "color": "custom",
+        "colorCustom": "#0284c7",
+        "macros": [
+          {
+            "color": "group",
+            "name": "PID_CALIBRATE_HOTEND",
+            "pos": 1,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "PID_CALIBRATE_BED",
+            "pos": 2,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "PID_CALIBRATE_CHAMBER_HEATER",
+            "pos": 3,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "MEASURE_COREXY_BELT_TENSION",
+            "pos": 4,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "GENERATE_SHAPER_GRAPHS",
+            "pos": 5,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "BEACON_RATOS_CALIBRATE",
+            "pos": 6,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "INITIALIZE_PA_TUNING",
+            "pos": 7,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          }
+        ],
+        "name": "Calibration",
+        "showInPause": false,
+        "showInPrinting": true,
+        "showInStandby": true
+      },
+      "b2130001-5643-4f52-8213-000000000001": {
+        "color": "custom",
+        "colorCustom": "#0ea5e9",
+        "macros": [
+          {
+            "color": "group",
+            "name": "CALIBRATE_COMP_55_30",
+            "pos": 1,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "CALIBRATE_COMP_80_40",
+            "pos": 2,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "CALIBRATE_COMP_110_55",
+            "pos": 3,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "CALIBRATE_COMP_CUSTOM",
+            "pos": 4,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "LIST_COMP_PROFILES",
+            "pos": 5,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "GETBEACON",
+            "pos": 6,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "TUNE_BEACON_INITIAL",
+            "pos": 7,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "TUNE_NOZZLE_EXPANSION",
+            "pos": 8,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "ASA_PREHEAT",
+            "pos": 9,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "PLA_PREHEAT",
+            "pos": 10,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "USE_ADAPTIVE_HEATSOAK",
+            "pos": 11,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "USE_FIXED_HEATSOAK",
+            "pos": 12,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "USE_NO_HEATSOAK",
+            "pos": 13,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "RESET_HEATSOAK_SETTINGS",
+            "pos": 14,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "HEATSOAK_SETTINGS",
+            "pos": 15,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          }
+        ],
+        "name": "Beacon & Heat Soak",
+        "showInPause": true,
+        "showInPrinting": true,
+        "showInStandby": true
+      },
+      "b2130002-5643-4f52-8213-000000000002": {
+        "color": "custom",
+        "colorCustom": "#f97316",
+        "macros": [
+          {
+            "color": "group",
+            "name": "TUNE_PID_HOTEND",
+            "pos": 1,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "TUNE_PID_BED",
+            "pos": 2,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "TUNE_PID_CHAMBER",
+            "pos": 3,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "TUNE_EXTRUDER_100MM",
+            "pos": 4,
+            "showInPause": true,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "SET_PA",
+            "pos": 5,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "INITIALIZE_PA_TUNING",
+            "pos": 6,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "TIP_FORMING",
+            "pos": 7,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "DRYING",
+            "pos": 8,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "TURN_OFF_HEATERS_CUSTOM",
+            "pos": 9,
+            "showInPause": true,
+            "showInPrinting": false,
+            "showInStandby": true
+          }
+        ],
+        "name": "Thermal & Extruder Tuning",
+        "showInPause": true,
+        "showInPrinting": true,
+        "showInStandby": true
+      },
+      "b2130003-5643-4f52-8213-000000000003": {
+        "color": "custom",
+        "colorCustom": "#22c55e",
+        "macros": [
+          {
+            "color": "group",
+            "name": "TUNE_BELT_TENSION",
+            "pos": 1,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "TUNE_INPUT_SHAPER",
+            "pos": 2,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "APPLY_INPUT_SHAPER",
+            "pos": 3,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          }
+        ],
+        "name": "Input Shaper & Belts",
+        "showInPause": false,
+        "showInPrinting": false,
+        "showInStandby": true
+      },
+      "b2130004-5643-4f52-8213-000000000004": {
+        "color": "custom",
+        "colorCustom": "#a855f7",
+        "macros": [
+          {
+            "color": "group",
+            "name": "SKEW_STATUS",
+            "pos": 1,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "SKEW_BYPASS_NEXT_PRINT",
+            "pos": 2,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "SKEW_RESTORE",
+            "pos": 3,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "SKEW_SAVE_MEASURED",
+            "pos": 4,
+            "showInPause": false,
+            "showInPrinting": false,
+            "showInStandby": true
+          }
+        ],
+        "name": "Skew Calibration",
+        "showInPause": true,
+        "showInPrinting": true,
+        "showInStandby": true
+      },
+      "e948fe60-88b9-4f8b-9ccd-c28fa357926b": {
+        "color": "primary",
+        "colorCustom": "#fff",
+        "macros": [
+          {
+            "color": "group",
+            "name": "IDEX_SINGLE",
+            "pos": 1,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "IDEX_COPY",
+            "pos": 2,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "IDEX_MIRROR",
+            "pos": 3,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "IDEX_PARK",
+            "pos": 4,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "TOOLSHIFT_CONFIG",
+            "pos": 5,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "REMAP_TOOLHEADS",
+            "pos": 6,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
+          }
+        ],
+        "name": "IDEX",
+        "showInPause": true,
+        "showInPrinting": true,
+        "showInStandby": true
+      }
+    },
+    "mode": "expert"
+  },
+  "presets": {
+    "presets": {
+      "58accba9-151f-48b7-b92f-5a9bf03fd013": {
+        "gcode": "",
+        "name": "PLA",
+        "values": {
+          "extruder": {
+            "bool": true,
+            "type": "heater",
+            "value": "210"
+          },
+          "heater_bed": {
+            "bool": true,
+            "type": "heater",
+            "value": "60"
+          }
+        }
+      },
+      "6a0a0ce3-2696-418b-8bfd-433008370100": {
+        "gcode": "",
+        "name": "ABS",
+        "values": {
+          "extruder": {
+            "bool": true,
+            "type": "heater",
+            "value": "250"
+          },
+          "heater_bed": {
+            "bool": true,
+            "type": "heater",
+            "value": "110"
+          }
+        }
+      },
+      "b20e19be-1d97-400b-91cc-8251d162ca0b": {
+        "gcode": "",
+        "name": "PETG",
+        "values": {
+          "extruder": {
+            "bool": true,
+            "type": "heater",
+            "value": "245"
+          },
+          "heater_bed": {
+            "bool": true,
+            "type": "heater",
+            "value": "80"
+          }
+        }
+      }
+    }
+  },
+  "uiSettings": {
+    "displayCancelPrint": true,
+    "displayZOffsetStandby": true,
+    "primary": "#99F321"
+  },
+  "view": {
+    "configfiles": {
+      "countPerPage": -1,
+      "sortDesc": true
+    },
+    "tempchart": {
+      "autoscale": true,
+      "datasetSettings": {
+        "extruder": {
+          "color": "#FF0000",
+          "power": true,
+          "target": true,
+          "temperature": true
+        },
+        "heater_bed": {
+          "color": "#000DFF",
+          "power": true,
+          "target": true,
+          "temperature": true
+        },
+        "heater_generic Dryer_heater": {
+          "color": "#F26C05"
+        },
+        "heater_generic chamber_heater": {
+          "color": "#D9DE0F"
+        },
+        "temperature_sensor Octopus_V1": {
+          "1_F446": {
+            "temperature": false
+          }
+        },
+        "temperature_sensor beacon_coil": {
+          "temperature": false
+        },
+        "temperature_sensor chamber_heater_core": {
+          "color": "#FFDE03",
+          "temperature": false
+        },
+        "temperature_sensor raspberry_pi": {
+          "temperature": false
+        }
+      }
+    }
+  }
+}
