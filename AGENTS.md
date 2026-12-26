@@ -1,31 +1,31 @@
-﻿# ROME & V-Core 3.1 Workspace Rules
+﻿# ROME & V-Core 3.1 Workspace Rules (`ratos-2.1` Branch — RatOS 2.1.3)
 
 ## 1. Folder Boundaries & Two-Way File Ownership
 
-Default live printer SSH host: `pi@192.168.0.52` (`~/printer_data/config/` and `~/rome/`).
+Default live printer SSH host: `pi@192.168.0.52` (`~/printer_data/config/` and `~/rome/`, branch `ratos-2.1`).
 
 ### A. IDE-Owned Files (Visual Studio -> GitHub -> Pi via Symlinks)
-Edited in Visual Studio, committed to GitHub, and deployed to the Pi (`pi@192.168.0.52`) via Mainsail Update Manager or `bash ~/rome/scripts/switch_branch.sh`:
+Edited in Visual Studio, committed to GitHub (`ratos-2.1`), and deployed to the Pi (`pi@192.168.0.52`) via Mainsail Update Manager or `bash ~/rome/scripts/switch_branch.sh ratos-2.1`:
 - `rome/klipper_extra/` — Klipper Python extra (`rome.py`), symlinked into `~/klipper/klippy/extras/`.
 - `rome/klipper_macro/` — ROME base, feeder, hotend, sensor, and MMU configs, symlinked into `~/printer_data/config/rome/`.
-- `rome/printer_custom/` — Active V-Core 3.1 printer & service overrides (`customconfig.cfg`, `custommacros.cfg`, `customutils.cfg`, `custombeacon.cfg`, `buttons.cfg`, `rome.cfg`, `crowsnest.conf`), symlinked into `~/printer_data/config/` by `install.sh` after backing up any existing local non-symlink files once into `~/printer_data/config/pre_git_backup/`.
+- `rome/printer_custom/` — Active V-Core 3.1 RatOS 2.1.3 printer & service overrides (`customconfig.cfg`, `custommacros.cfg`, `customutils.cfg`, `custombeacon.cfg`, `buttons.cfg`, `rome.cfg`, `crowsnest.conf`), symlinked into `~/printer_data/config/` by `install.sh` after backing up any existing local non-symlink files once into `~/printer_data/config/pre_git_backup/`.
 - `rome/install.sh` & `rome/scripts/` — Deployment script, Windows calibration pull utility (`scripts/pull_calibration.ps1`), and Pi branch-switch utility (`scripts/switch_branch.sh`). All `*.sh` files must retain Unix LF line endings (`.gitattributes`).
 
 ### B. Host-Owned Files (Pi `pi@192.168.0.52` -> GitHub via `scripts/pull_calibration.ps1`)
 Kept as regular local (non-symlinked) files in `~/printer_data/config/` on the Pi and pulled into `rome/reference/` from Windows using `rome/scripts/pull_calibration.ps1`:
-- `printer.cfg` — Bootstrap `[include]` chain and Klipper `SAVE_CONFIG` block.
-- `ratos-variables.cfg` — RatOS runtime calibration/state variables file (optional on RC3; standard on RatOS 2.1.0+).
-- `moonraker.conf` — Local Moonraker service config and `[update_manager rome]` tracking settings.
+- `printer.cfg` — Bootstrap `[include customconfig.cfg]` + `[include custombeacon.cfg]`, `[heater_generic chamber_heater]` (`PB11`/`PF7`), `[temperature_sensor chamber_heater_core]` (`PF6`), `[input_shaper]`, `[extruder]`/`[heater_bed]` PID, `[idle_timeout]`, and Klipper `SAVE_CONFIG` block (`[beacon model default]`, paired `comp_*` meshes, `[skew_correction]`).
+- `ratos-variables.cfg` — RatOS 2.1.3 runtime calibration/state variables file (`nozzle_expansion_coefficient_t0`).
+- `moonraker.conf` — Local Moonraker service config, `[file_manager] enable_object_processing: True`, and `[update_manager rome]` (`primary_branch: ratos-2.1`).
 - Keeping these files local on the Pi ensures Klipper `SAVE_CONFIG` and RatOS runtime calibration writes work without breaking symlinks or marking `~/rome` dirty. Auto-calibrated sections (PID, `input_shaper`, Beacon offsets and meshes) belong in `printer.cfg` rather than being duplicated in `printer_custom/`. Never commit passwords, API keys, tokens, webhooks, or private credentials.
 
 ### C. Upstream Reference Snapshots (Strictly Read-Only Workspace Folders)
-- Workspace folders outside `rome/` — such as `rc3_snapshot_ref/` (live RC3 `printer_data/config/` backup) and future `ratos_2_1_ref/` — are strictly read-only baselines used for diffing RatOS upgrades. Do not edit, rename, or delete any file inside `rc3_snapshot_ref/` or future `*_ref/` folders.
+- Workspace folders outside `rome/` — `rc3_snapshot_ref/` (historical RatOS RC3 backup) and `ratos_2_1_ref/` (fresh RatOS 2.1.3 SD card baseline) — are strictly read-only baselines used for diffing RatOS upgrades. Do not edit, rename, or delete any file inside `rc3_snapshot_ref/`, `ratos_2_1_ref/`, or future `*_ref/` folders.
 
 ## 2. Shared Macros, `SAVE_CONFIG` Boundaries & Non-Breaking Changes
 - Several macros, variables, pins, and hooks in `rome/printer_custom/` (`custom*.cfg`, `buttons.cfg`, `rome.cfg`) and live `printer.cfg` are shared between ROME and unrelated printer features.
-- Before editing, moving, or refactoring any macro, G-code command, variable, or RatOS hook, search across `rome/klipper_extra/`, `rome/klipper_macro/`, `rome/printer_custom/`, and `rc3_snapshot_ref/config/` for every caller.
+- Before editing, moving, or refactoring any macro, G-code command, variable, or RatOS hook, search across `rome/klipper_extra/`, `rome/klipper_macro/`, `rome/printer_custom/`, and `ratos_2_1_ref/config/` for every caller.
 - Keep existing macro names, G-code command names, and variable names unchanged unless explicitly asked to rename them.
-- Never duplicate sections managed by Klipper's `SAVE_CONFIG` block (`[beacon model default]`, saved `[bed_mesh ...]` profiles, `[skew_correction ...]` profiles) inside `rome/printer_custom/*.cfg`. Note that Klipper `SAVE_CONFIG` cannot rewrite PID or `[input_shaper]` keys stored in included files (`customconfig.cfg`).
+- Never duplicate sections or keys managed by Klipper's `SAVE_CONFIG` block (`[beacon model default]`, saved `[bed_mesh ...]` profiles, `[skew_correction ...]` profiles, `[input_shaper]`, or heater PID keys) inside `rome/printer_custom/*.cfg`.
 
 ## 3. Workflow & Agent Discipline
 - Make one focused change at a time. Present findings or a concise plan and wait for user approval before applying multi-file edits.

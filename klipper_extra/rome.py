@@ -608,9 +608,33 @@ class ROME:
             self.pause_rome()
 
     def cmd_ROME_END_PRINT(self, param):
+        """G-code ROME_END_PRINT: finish ROME multi-material print on RatOS 2.1.3, unload active filament,
+        clear START_PRINT.is_printing_gcode & named thermal expansion offsets, and launch gradual_cooldown."""
         self.cmd_origin = "gcode"
         self.infinite_spool = False
+
+        # Clear RatOS START_PRINT.is_printing_gcode first so subsequent SET_HEATER_TEMPERATURE calls
+        # (such as gradual_cooldown / _pi_cooling_watchdog setting TARGET=5 after M18) do not trigger
+        # _BEACON_SET_NOZZLE_TEMP_OFFSET MOVE=1 on unhomed steppers.
+        if self.printer.lookup_object("gcode_macro START_PRINT", None) is not None:
+            self.gcode.run_script_from_command(
+                "SET_GCODE_VARIABLE MACRO=START_PRINT VARIABLE=is_printing_gcode VALUE=False"
+            )
+
         self.gcode.run_script_from_command("_END_PRINT_BEFORE_HEATERS_OFF")
+
+        # Lift Z safely off the finished part before XY parking if all axes are homed
+        if self.toolhead is not None:
+            eventtime = self.reactor.monotonic()
+            status = self.toolhead.get_status(eventtime)
+            if "xyz" in str(status.get("homed_axes", "")).lower():
+                pos = status.get("position", [0.0, 0.0, 0.0])
+                max_z = float(status.get("axis_maximum", [400.0, 400.0, 400.0])[2])
+                cur_z = float(pos[2])
+                z_hop = min(20.0, max(0.0, max_z - cur_z))
+                if z_hop > 0.0:
+                    self.gcode.run_script_from_command("G91\nG0 Z%.2f F900\nG90" % (z_hop,))
+
         self.gcode.run_script_from_command("_END_PRINT_PARK")
 
         if self.unload_filament_after_print == 1:
@@ -618,11 +642,21 @@ class ROME:
                 self.unload_tool(-1, False)
             if self.use_filament_caching:
                 self.uncache_all()
-            
+
+        self.gcode.run_script_from_command("M107")
+        if self.printer.lookup_object("skew_correction", None) is not None:
+            self.gcode.run_script_from_command("SET_SKEW CLEAR=1")
+        if self.printer.lookup_object("named_offsets", None) is not None:
+            self.gcode.run_script_from_command('RESET_NAMED_OFFSET EVENT="end_print"')
+        cache_macro = self.printer.lookup_object("gcode_macro CACHE_TOOLHEAD_SETTINGS", None)
+        if cache_macro is not None and "start_print" in getattr(cache_macro, "variables", {}).get("cache", {}):
+            self.gcode.run_script_from_command('RESTORE_TOOLHEAD_SETTINGS KEY="start_print"')
+
         self.Homed = False
         self.reset_print_state(cancel=False, reset_infinite_spool=True, origin="ROME_END_PRINT")
+        if DEBUG_STATE:
+            self.gcode.respond_info("[ROME-DBG-21] Completed ROME_END_PRINT cleanup and scheduled gradual_cooldown")
 
-        #self.respond("start gradual bed cooling")
         self.gcode.run_script_from_command("UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=1")
 
     def cmd_ROME_START_PRINT(self, param):
