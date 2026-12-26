@@ -31,7 +31,7 @@ Before replacing any local non-symlink file in `~/printer_data/config/` (or `~/p
 | `klipper_macro/sensors/{toolhead,f1,f2,y1,y2}.cfg` | `printer_data/config/rome/sensors/` | `ln -sf` symlink | Default sensor pins (`toolhead.cfg` overridden by `rome.cfg`) |
 | `klipper_macro/rome.cfg` | *(template only — not deployed)* | Not linked | Reconciled fallback template; live `rome.cfg` comes from `printer_custom/` |
 | `reference/printer.cfg` | *(local on Pi — not linked)* | Disaster recovery only | Sanitized reference copy; Pi keeps local `printer.cfg` for `SAVE_CONFIG` |
-| `reference/moonraker.conf` | *(local on Pi — not linked)* | Disaster recovery only | Sanitized reference copy; standard RFC 1918 LAN CIDRs only |
+| `reference/moonraker.conf` | *(local on Pi — not linked)* | Disaster recovery only | Sanitized reference copy (`enable_object_processing: True`, RFC 1918 LAN CIDRs) |
 
 ---
 
@@ -103,14 +103,14 @@ printer.cfg
 | `gcode_button my_gcode_button_high` | MOTOR 7 diag (`z2_diag`) | `!PG15` | `buttons.cfg` | Triggers `RESUME` or `DRYING` |
 | `extruder` heater / thermistor | `HE0` / `T0` | `PA2` / `PF4` (`ATC Semitec 104GT-2`) | `RatOS.cfg` | `max_temp: 300` (`rome/extruder/base.cfg`), `min_extrude_temp: 170` |
 | `heater_bed` heater / thermistor | `BED_OUT` / `TB` | `PA1` / `PF3` | `RatOS.cfg`, `customconfig.cfg` | PID overridden in `customconfig.cfg` |
-| `heater_generic chamber` | `HE3` / `T3` | `PB11` / `PF7` (`ATC Semitec 104NT`) | `printer.cfg` | `gcode_id: chamber`, `max_power: 0.4`, `max_temp: 150` |
-| `temperature_sensor chamber_heater` | `T2` | `PF6` (`ATC Semitec 104NT`) | `printer.cfg` | Heater-element overtemp monitoring for `customutils`/`custombeacon` |
+| `heater_generic chamber` | `HE3` / `T3` | `PB11` / `PF7` (`ATC Semitec 104NT`) | `printer.cfg` | `gcode_id: chamber`, `max_power: 0.4`, `max_temp: 150`; heater block downstream of 130 mm radial fan has dedicated physical thermal failsafe |
+| `temperature_sensor chamber_heater` | `T2` | `PF6` (`ATC Semitec 104NT`) | `printer.cfg` | Heater-element monitoring for `customutils`/`custombeacon` (hardware thermal cutout protects block even without airflow) |
 | `heater_generic Dryer_heater` | `FAN3` / `T1` | `PD13` / `PF5` (`Generic 3950`) | `customconfig.cfg` | `gcode_id: C`, `max_power: 0.20`, `max_temp: 75` |
 | `fan` (Part cooling) | `FAN0` + enable | `!PA8` (`!fan_part_cooling_pin`), `enable_pin: PA3` | `RatOS.cfg`, `customconfig.cfg` | `cycle_time: 0.001`, `off_below: 0.20` |
 | `heater_fan toolhead_cooling_fan` | `FAN1` | `PE5` | `RatOS.cfg` | Tied to `extruder` |
 | `controller_fan controller_fan` | `FAN2` | `!PD12` | `RatOS.cfg` | `cycle_time: 0.00004` |
 | `heater_fan Dryer_fan` | `FAN4` | `!PD14` (`hardware_pwm: True`, 25 kHz) | `customconfig.cfg` | Tied to `Dryer_heater` (`heater_temp: 30.0`) |
-| `output_pin _fan_power_supply` | `FAN5` | `PD15` (`value: 1`, `shutdown_value: 1`) | `customconfig.cfg` | Always-on power rail; note `shutdown_value: 1` stays ON on crash |
+| `output_pin _fan_power_supply` | `FAN5` | `PD15` (`value: 1`, `shutdown_value: 1`) | `customconfig.cfg` | Always-on power rail; `shutdown_value: 1` keeps `Dryer_fan` powered during MCU shutdown |
 | `output_pin caselight` | `HE2` | `PB10` (`PWM:True`, `value: 0.02`) | `customconfig.cfg` | Raised to `0.50` by `_USER_START_PRINT` |
 | `adxl345 controlboard` | `SPI3` | `cs_pin: PA15`, `spi_bus: spi3` (`PC10/11/12`) | `RatOS.cfg` | Resonance tester actually uses `beacon` (`accel_chip_x/y: beacon`) |
 
@@ -121,10 +121,10 @@ printer.cfg
 Entry point: `load_config(config)` -> instantiates `class ROME(config)` for Klipper section `[rome]`.
 
 ### State Attributes & Config Parameters
-* **Diagnostic flags:** `DEBUG_STATE`, `DEBUG_ACCEL`, `DEBUG_OOZE_EX` (emit `[ROME-DBG-01..08]` via `gcode.respond_info`).
+* **Diagnostic flags:** `DEBUG_STATE`, `DEBUG_ACCEL`, `DEBUG_OOZE_EX` (emit `[ROME-DBG-01..12]` via `gcode.respond_info`).
 * **Object lookups:** `toolhead_filament_sensor` (`__init__`, mandatory); `toolhead`, `extruder`, `pheaters`, `heater`, `idler_stepper` (only if `rome_setup == 1`), `f1/f2/f3/f4/y1/y2/z_filament_sensor` (`execute_handle_connect`).
 * **Config (`load_settings`):** `rome_setup` (0), `tool_count` (4), `idle_timeout` (3600), `heater_timeout` (6000.0), `unload_filament_after_print` (1), `wipe_tower_acceleration` (10000.0), `use_ooze_ex` (1), `use_filament_caching` (True), `extruder_push_and_pull_test` (True), `nozzle_loading_speed_mms` (5), `filament_homing_speed_mms` (80), `filament_parking_speed_mms` (80), `parking_position_to_nozzle_mm` (15), `toolhead_sensor_to_bowden_cache_mm` (15), `toolhead_sensor_to_bowden_parking_mm` (1410), `extruder_gear_to_parking_position_mm` (40), `toolhead_sensor_to_extruder_gear_mm` (35).
-* **Runtime state:** `Homed` (`False`), `Paused` (`False`), `Selected_Filament` (`-1`), `Filament_Cache` (`[False]*tool_count`), `mode` (`"native"`/`"slicer"`), `cmd_origin` (`"rome"`/`"gcode"`), `Filament_Changes` (`0`), `ooze_move_x` (`0`), `exchange_old_position` (`None`), `prev_max_accel` (`None`), `wipe_tower_configured` (`False`), `wipe_tower_enabled` (`False`), `wipe_tower_{x,y,width,rotation_angle}` (`0.0, 0.0, 0.0, 0.0`), `runout_detected` (`False`), `infinite_spool` (`False`), `busy` (`False`), `heater_timeout_handler` (`None`).
+* **Runtime state:** `Homed` (`False`), `Paused` (`False`), `Selected_Filament` (`-1`), `Filament_Cache` (`[False]*tool_count`), `mode` (`"native"`/`"slicer"`), `cmd_origin` (`"rome"`/`"gcode"`), `_armed_by_rome_start_print` (`False`, one-shot latch preserving `ROME_START_PRINT` state through `ROME_INIT_PRINT`), `cooling_tube_retraction` (`0.0`), `cooling_tube_length` (`0.0`), `parking_pos_retraction` (`0.0`), `extra_loading_move` (`0.0`), `Filament_Changes` (`0`), `ooze_move_x` (`0`), `exchange_old_position` (`None`), `prev_max_accel` (`None`), `wipe_tower_configured` (`False`), `wipe_tower_enabled` (`False`), `wipe_tower_{x,y,width,rotation_angle}` (`0.0, 0.0, 0.0, 0.0`), `runout_detected` (`False`), `infinite_spool` (`False`, preserved across print start, reset on print end/cancel), `busy` (`False`), `heater_timeout_handler` (`None`).
 
 ### Event Handlers & Reactor Timers
 * `klippy:connect` -> `execute_handle_connect()`: Resolves `toolhead`, `extruder`, `heaters`, optional `idler_stepper`, and filament sensors (`f1..f4/y1/y2/z`).
@@ -141,7 +141,7 @@ Entry point: `load_config(config)` -> instantiates `class ROME(config)` for Klip
 | `UNLOAD_TOOL` | `cmd_UNLOAD_TOOL` | `TEMP` (`TOOL` parsed line commented out) | Heats if `TEMP>0`, then unloads active filament if toolhead sensor is triggered. |
 | `EJECT_TOOL` | `cmd_EJECT_TOOL` | `TOOL` (`-1..tool_count+3`) | Heats to `225°C` if cold, selects tool, retracts `toolhead_sensor_to_bowden_parking_mm + 250` in 10 segments. |
 | `CHANGE_TOOL` | `cmd_CHANGE_TOOL` | `TOOL` (`0..tool_count+3`, 0-indexed) | Slicer toolchange: `before_change()` -> `load_tool(tool+1, ...)` -> `after_change()`. Calls `pause_rome()` on failure. |
-| `ROME_START_PRINT` | `cmd_ROME_START_PRINT` | `COOLING_TUBE_*`, `PARKING_POS_RETRACTION`, `EXTRA_LOADING_MOVE` | Sets `mode="native"` (all 0) or `"slicer"`, resets cache/counters, runs `G28`. |
+| `ROME_START_PRINT` | `cmd_ROME_START_PRINT` | `COOLING_TUBE_*`, `PARKING_POS_RETRACTION`, `EXTRA_LOADING_MOVE`, `WIPE_TOWER*` | Resets per-print counters (preserving `infinite_spool`), configures `mode`/`WIPE_TOWER_*`, arms `_armed_by_rome_start_print`, runs `G28`. |
 | `ROME_END_PRINT` | `cmd_ROME_END_PRINT` | *(none)* | Runs `_END_PRINT_BEFORE_HEATERS_OFF`, `_END_PRINT_PARK`, unloads & uncaches if configured, starts `gradual_cooldown`. |
 | `ROME_INSERT_GCODE` | `cmd_ROME_INSERT_GCODE` | *(none)* | Stub (`respond("Insert_gcode")`). |
 | `ROME_RUNOUT_GCODE` | `cmd_ROME_RUNOUT_GCODE` | *(none)* | Stub (`respond("Runout_gcode")`). |
@@ -151,10 +151,10 @@ Entry point: `load_config(config)` -> instantiates `class ROME(config)` for Klip
 | `F_INSERT` | `cmd_F_INSERT` | `TOOL` (`0..tool_count`) | Heats to `225°C` if cold, selects tool, feeds `toolhead_sensor_to_bowden_parking_mm`; if `runout_detected`, loads & calls `_AUTOLOAD_RESUME_AFTER_INSERT`. |
 | `UNLOAD_ALL` | `cmd_UNLOAD_ALL` | *(BUG: missing `param` arg)* | Unloads all feeders synced (`select_tool(-1)`). Crashes via G-code (`TypeError`); only works via internal `self.cmd_UNLOAD_ALL()`. |
 | `_SET_INFINITE_SPOOL` | `cmd_SET_INFINITE_SPOOL` | *(none)* | Toggles `self.infinite_spool`. |
-| `ROME_INIT_PRINT` | `cmd_ROME_INIT_PRINT` | Optional `WIPE_TOWER*`, `COOLING_TUBE_*`, `PARKING_POS_RETRACTION`, `EXTRA_LOADING_MOVE` | Resets per-print ROME state & configures wipe-tower bounds for `ooze_ex` without `G28`; called from `_USER_START_PRINT`. |
-| `ROME_CANCEL_PRINT` | `cmd_ROME_CANCEL_PRINT` | *(none)* | Explicitly resets ROME per-print state (`cancel=True`, restores `M204`, clears `Homed`); also runs automatically via wrapped `CANCEL_PRINT`. |
+| `ROME_INIT_PRINT` | `cmd_ROME_INIT_PRINT` | Optional `WIPE_TOWER*`, `COOLING_TUBE_*`, `PARKING_POS_RETRACTION`, `EXTRA_LOADING_MOVE` | Called from `_USER_START_PRINT`; if armed by `ROME_START_PRINT`, preserves `mode`/cooling-tube/`WIPE_TOWER_*` unless overridden on `START_PRINT`; else resets per-print state (preserving `infinite_spool`). |
+| `ROME_CANCEL_PRINT` | `cmd_ROME_CANCEL_PRINT` | *(none)* | Explicitly resets ROME per-print state (`cancel=True`, clears `infinite_spool`/`Homed`, restores `M204`); also runs via wrapped `CANCEL_PRINT`. |
 | `ROME_SET_WIPE_TOWER` | `cmd_ROME_SET_WIPE_TOWER` | `WIPE_TOWER`/`ENABLE`, `WIPE_TOWER_X`/`X`, `WIPE_TOWER_Y`/`Y`, `WIPE_TOWER_WIDTH`/`WIDTH`, `WIPE_TOWER_ROTATION_ANGLE`/`ANGLE` | Updates wipe-tower coordinates for `ooze_ex` on demand. |
-| `ROME_STATUS` | `cmd_ROME_STATUS` | *(none)* | Prints full internal state and live sensor status to Mainsail console. |
+| `ROME_STATUS` | `cmd_ROME_STATUS` | *(none)* | Prints full internal state (incl. `armed_by_rome_start_print` & `cooling_tube`) and live sensor status to Mainsail console. |
 
 *(Note: `resume_rome()` is defined on line 1383 but not registered as a G-code command.)*
 
@@ -186,7 +186,8 @@ Tags: **`ROME-Only`** (used strictly by ROME), **`Shared`** (crosses ROME and pr
 | `START_PRINT`, `_START_PRINT_BED_MESH` | `Shared` | `RatOS/macros.cfg` -> **forked in `customconfig.cfg`** | Slicer start G-code; invokes all `_USER_START_PRINT*` and `_START_PRINT_*` hooks |
 | `RatOS.relative_extrusion`, `nozzle_priming`, `skew_profile`, `custom_initial_tool` | `Shared` | `printer.cfg`, `customconfig.cfg` | Read/written by `rome/base/macros.cfg`, `customutils.cfg`, `START_PRINT` |
 | `DUMP_VARIABLES` | `Printer-Only` | `custommacros.cfg` | Manual console diagnostics |
-| `_USER_START_PRINT_BEFORE_HOMING`, `_START_PRINT_BEFORE_HEATING_BED`, `_USER_START_PRINT_AFTER_HEATING_BED`, `_START_PRINT_HEAT_CHAMBER`, `HEAT_AND_WAIT`, `DRYING`, `TURN_OFF_HEATERS_CUSTOM` | `Printer-Only` | `customutils.cfg` | `START_PRINT`, `buttons.cfg` (`DRYING`), user/slicer |
+| `_USER_START_PRINT_BEFORE_HOMING`, `_START_PRINT_BEFORE_HEATING_BED`, `_USER_START_PRINT_AFTER_HEATING_BED`, `_START_PRINT_HEAT_CHAMBER`, `HEAT_AND_WAIT`, `DRYING`, `TURN_OFF_HEATERS_CUSTOM` | `Printer-Only` | `printer_custom/customutils.cfg` | `START_PRINT`, `buttons.cfg` (`DRYING`), user/slicer |
+| `_PI_COOLING_WATCHDOG`, `[delayed_gcode _pi_cooling_watchdog]` | `Printer-Only` | `printer_custom/customutils.cfg` | Self-scheduling 30 s idle timer (`initial_duration: 30`); sets `extruder=5°C` when Pi `>50°C` & all heaters off, clears `extruder=0°C` when Pi `<42°C` & `extruder==5°C` |
 | `SCANBEACON_PLA/ASA`, `SETBEACON_PLA/ASA`, `GETBEACON`, `ASA_PREHEAT`, `PLA_PREHEAT`, `Yes/No_Extruder_Soak`, `No_Soak`, `Soak_1hr`, `Set_Heatsoak` | `Printer-Only` | `custombeacon.cfg` | User/UI; modifies `RatOS.beacon_scan_compensation_profile`, `bed_heat_soak_time`, `hotend_heat_soak_time` |
 | `customhooks.cfg` (`_SLICER_HOOK`, `_USER_START_PRINT_*`) | `Printer-Only` | `customhooks.cfg` *(unincluded)* | None (orphaned) |
 
@@ -206,8 +207,7 @@ Kept strictly separate so RC3 fixes do not break the running printer prior to a 
 7. **`customutils.cfg` unexpanded slicer tokens** (`customutils.cfg` L20–L21): `_USER_START_PRINT_BEFORE_HOMING` passes literal `TARGET=[first_layer_bed_temperature]` and `TARGET=[chamber_temp]` to `SET_HEATER_TEMPERATURE`.
 8. **`customutils.cfg` `TOOL` / `EXTRUDER_TEMP` parsing** (`customutils.cfg` L65–L71): Defaults `TOOL` to `-2` (`LOAD_TOOL TOOL=-1` fails `minval=0`) instead of falling back to `INITIAL_TOOL`; `|int` on comma-separated `EXTRUDER_TEMP` returns `0`.
 9. **`customutils.cfg` `_START_PRINT_HEAT_CHAMBER` sensor syntax** (`customutils.cfg` L114): `TEMPERATURE_WAIT SENSOR=chamber` lacks `"heater_generic "` prefix.
-10. **`custombeacon.cfg` syntax & typo bugs**: `SETBEACON_PLA` has typo `'Contact_050_30_C'` (saved mesh is `Contact_50_30_C`); `SETBEACON_PLA`/`ASA` lack outer double quotes around `VALUE="'...'"`; missing space before `MAXIMUM=` (L5, L18); `Yes/No_Extruder_Soak` print undefined `var_hotend_heat_soak_time` (L78, L86).
-11. **`customconfig.cfg` `_fan_power_supply` shutdown polarity** (`customconfig.cfg` L142): `shutdown_value: 1` keeps `PD15` energized on MCU shutdown contrary to comment (see `rome/audit_results.md` for full extended audit list).
+10. **`custombeacon.cfg` syntax & typo bugs**: `SETBEACON_PLA` has typo `'Contact_050_30_C'` (saved mesh is `Contact_50_30_C`); `SETBEACON_PLA`/`ASA` lack outer double quotes around `VALUE="'...'"`; missing space before `MAXIMUM=` (L5, L18); `Yes/No_Extruder_Soak` print undefined `var_hotend_heat_soak_time` (L78, L86) (see `rome/audit_results.md` for full extended audit list).
 
 ### B. RatOS 2.1.0 Migration Backlog (Deferred Until Upgrade)
 1. **Eliminate `_START_PRINT_AFTER_HEATING_EXTRUDER` override in `rome/base/macros.cfg`**: Legacy RatOS v1 override drops `X0/X1/Y0/Y1/INITIAL_TOOLHEAD/BOTH_TOOLHEADS/IDEX_MODE` from `PRIME_BLOB`/`PRIME_LINE`, breaking RatOS 2.1.0 adaptive priming and Beacon Contact prime probing.

@@ -63,6 +63,11 @@ class ROME:
         self.infinite_spool = False
         self.busy = False
         self.prev_max_accel = None
+        self._armed_by_rome_start_print = False
+        self.cooling_tube_retraction = 0.0
+        self.cooling_tube_length = 0.0
+        self.parking_pos_retraction = 0.0
+        self.extra_loading_move = 0.0
         self.wipe_tower_configured = False
         self.wipe_tower_enabled = False
         self.wipe_tower_x = 0.0
@@ -153,17 +158,25 @@ class ROME:
     # -----------------------------------------------------------------------------------------------------------------------------
     # Per-Print State & Wipe-Tower Management
     # -----------------------------------------------------------------------------------------------------------------------------
-    def reset_print_state(self, cancel=False, origin="init"):
+    def reset_print_state(self, cancel=False, reset_infinite_spool=False, origin="init"):
         """Reset per-print counters, flags, cache, wipe-tower bounds, and pending M204 override.
-        When cancel=True, also restores any active M204 override, clears Homed, and disables
-        the toolhead runout sensor."""
+        Preserves self.infinite_spool across print start (unless cancel=True or
+        reset_infinite_spool=True) so enabling SET_INFINITE_SPOOL in Mainsail before starting
+        a print remains active. When cancel=True, also restores any active M204 override,
+        clears Homed, and disables the toolhead runout sensor."""
         if cancel and self.toolhead is not None:
             self.restore_previous_accel()
         else:
             self.prev_max_accel = None
 
+        self._armed_by_rome_start_print = False
         self.mode = "native"
-        self.infinite_spool = False
+        self.cooling_tube_retraction = 0.0
+        self.cooling_tube_length = 0.0
+        self.parking_pos_retraction = 0.0
+        self.extra_loading_move = 0.0
+        if cancel or reset_infinite_spool:
+            self.infinite_spool = False
         self.runout_detected = False
         self.Paused = False
         self.Filament_Changes = 0
@@ -185,27 +198,69 @@ class ROME:
 
         if DEBUG_STATE:
             self.gcode.respond_info(
-                "[ROME-DBG-01] Reset per-print state (origin=%s, cancel=%s, homed=%s)"
-                % (origin, cancel, self.Homed)
+                "[ROME-DBG-01] Reset per-print state (origin=%s, cancel=%s, homed=%s, infinite_spool=%s)"
+                % (origin, cancel, self.Homed, self.infinite_spool)
             )
 
-    def configure_wipe_tower_from_params(self, param, allow_short_aliases=False):
-        """Parse optional slicer wipe-tower and mode parameters from START_PRINT / ROME_INIT_PRINT.
+    def configure_wipe_tower_from_params(self, param, allow_short_aliases=False, preserve_existing=False):
+        """Parse optional slicer wipe-tower and mode parameters from ROME_START_PRINT / ROME_INIT_PRINT.
         Parameters (all optional):
           WIPE_TOWER: 1/0 or true/false (plus ENABLE when allow_short_aliases=True)
           WIPE_TOWER_X, WIPE_TOWER_Y, WIPE_TOWER_WIDTH, WIPE_TOWER_ROTATION_ANGLE
             (plus X, Y, WIDTH, ANGLE aliases only when allow_short_aliases=True)
           COOLING_TUBE_RETRACTION, COOLING_TUBE_LENGTH, PARKING_POS_RETRACTION, EXTRA_LOADING_MOVE
-        Side effects: updates self.mode and self.wipe_tower_*; disables ooze_ex X-moves when
-        no valid wipe tower coordinates are supplied."""
-        ct_retract = param.get_float('COOLING_TUBE_RETRACTION', 0.0)
-        ct_length = param.get_float('COOLING_TUBE_LENGTH', 0.0)
-        park_retract = param.get_float('PARKING_POS_RETRACTION', 0.0)
-        extra_load = param.get_float('EXTRA_LOADING_MOVE', 0.0)
-        if ct_retract == 0.0 and ct_length == 0.0 and park_retract == 0.0 and extra_load == 0.0:
-            self.mode = "native"
-        else:
-            self.mode = "slicer"
+        When preserve_existing=True (armed by prior ROME_START_PRINT), existing mode/cooling-tube
+        and wipe-tower values are kept unless explicitly passed again on START_PRINT."""
+        ct_keys = (
+            'COOLING_TUBE_RETRACTION',
+            'COOLING_TUBE_LENGTH',
+            'PARKING_POS_RETRACTION',
+            'EXTRA_LOADING_MOVE',
+        )
+        has_ct_params = any(param.get(k, None) is not None for k in ct_keys)
+        if not preserve_existing or has_ct_params:
+            self.cooling_tube_retraction = param.get_float(
+                'COOLING_TUBE_RETRACTION',
+                self.cooling_tube_retraction if preserve_existing else 0.0,
+            )
+            self.cooling_tube_length = param.get_float(
+                'COOLING_TUBE_LENGTH',
+                self.cooling_tube_length if preserve_existing else 0.0,
+            )
+            self.parking_pos_retraction = param.get_float(
+                'PARKING_POS_RETRACTION',
+                self.parking_pos_retraction if preserve_existing else 0.0,
+            )
+            self.extra_loading_move = param.get_float(
+                'EXTRA_LOADING_MOVE',
+                self.extra_loading_move if preserve_existing else 0.0,
+            )
+            if (
+                self.cooling_tube_retraction == 0.0
+                and self.cooling_tube_length == 0.0
+                and self.parking_pos_retraction == 0.0
+                and self.extra_loading_move == 0.0
+            ):
+                self.mode = "native"
+            else:
+                self.mode = "slicer"
+
+        wt_keys = (
+            'WIPE_TOWER',
+            'WIPE_TOWER_X',
+            'WIPE_TOWER_Y',
+            'WIPE_TOWER_WIDTH',
+            'WIPE_TOWER_ROTATION_ANGLE',
+        ) + (('ENABLE', 'X', 'Y', 'WIDTH', 'ANGLE') if allow_short_aliases else ())
+        has_wt_params = any(param.get(k, None) is not None for k in wt_keys)
+
+        if preserve_existing and not has_wt_params:
+            if DEBUG_OOZE_EX:
+                self.gcode.respond_info(
+                    "[ROME-DBG-11] Preserved ROME_START_PRINT wipe-tower state (configured=%s, enabled=%s, x=%.2f, width=%.2f)"
+                    % (self.wipe_tower_configured, self.wipe_tower_enabled, self.wipe_tower_x, self.wipe_tower_width)
+                )
+            return
 
         raw_wt = param.get('WIPE_TOWER', param.get('ENABLE', None) if allow_short_aliases else None)
         wt_explicitly_disabled = False
@@ -214,10 +269,15 @@ class ROME:
             if wt_str in ('0', 'false', 'no', 'off'):
                 wt_explicitly_disabled = True
 
-        wt_x = param.get_float('WIPE_TOWER_X', param.get_float('X', None) if allow_short_aliases else None)
-        wt_y = param.get_float('WIPE_TOWER_Y', param.get_float('Y', 0.0) if allow_short_aliases else 0.0)
-        wt_w = param.get_float('WIPE_TOWER_WIDTH', param.get_float('WIDTH', None) if allow_short_aliases else None)
-        wt_angle = param.get_float('WIPE_TOWER_ROTATION_ANGLE', param.get_float('ANGLE', 0.0) if allow_short_aliases else 0.0)
+        default_x = self.wipe_tower_x if (preserve_existing and self.wipe_tower_configured) else None
+        default_y = self.wipe_tower_y if preserve_existing else 0.0
+        default_w = self.wipe_tower_width if (preserve_existing and self.wipe_tower_configured) else None
+        default_angle = self.wipe_tower_rotation_angle if preserve_existing else 0.0
+
+        wt_x = param.get_float('WIPE_TOWER_X', param.get_float('X', default_x) if allow_short_aliases else default_x)
+        wt_y = param.get_float('WIPE_TOWER_Y', param.get_float('Y', default_y) if allow_short_aliases else default_y)
+        wt_w = param.get_float('WIPE_TOWER_WIDTH', param.get_float('WIDTH', default_w) if allow_short_aliases else default_w)
+        wt_angle = param.get_float('WIPE_TOWER_ROTATION_ANGLE', param.get_float('ANGLE', default_angle) if allow_short_aliases else default_angle)
 
         if not wt_explicitly_disabled and wt_x is not None and wt_w is not None and wt_w > 0.0:
             self.wipe_tower_x = wt_x
@@ -383,34 +443,51 @@ class ROME:
                 self.uncache_all()
             
         self.Homed = False
-        self.reset_print_state(cancel=False, origin="ROME_END_PRINT")
+        self.reset_print_state(cancel=False, reset_infinite_spool=True, origin="ROME_END_PRINT")
 
         #self.respond("start gradual bed cooling")
         self.gcode.run_script_from_command("UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=1")
 
     def cmd_ROME_START_PRINT(self, param):
-        """Legacy standalone ROME start-print command (resets state, configures mode/wipe tower, runs G28)."""
+        """Slicer start-print command (runs before RatOS START_PRINT in SuperSlicer).
+        Resets per-print counters while preserving UI infinite_spool, configures mode/cooling-tube
+        and wipe-tower bounds, arms the one-shot latch so ROME_INIT_PRINT will not clobber them,
+        and runs G28."""
         self.cmd_origin = "rome"
-        self.reset_print_state(cancel=False, origin="ROME_START_PRINT")
-        self.configure_wipe_tower_from_params(param)
+        self.reset_print_state(cancel=False, reset_infinite_spool=False, origin="ROME_START_PRINT")
+        self.configure_wipe_tower_from_params(param, allow_short_aliases=False, preserve_existing=False)
+        self._armed_by_rome_start_print = True
+        if DEBUG_STATE:
+            self.gcode.respond_info(
+                "[ROME-DBG-09] Armed _armed_by_rome_start_print=True (mode=%s, wipe_tower_configured=%s, infinite_spool=%s)"
+                % (self.mode, self.wipe_tower_configured, self.infinite_spool)
+            )
         self.gcode.run_script_from_command("G28")
 
     def cmd_ROME_INIT_PRINT(self, param):
         """Per-print initialization hook called from RatOS _USER_START_PRINT without running G28.
-        Expected state: start of START_PRINT.
-        Parameters: optional WIPE_TOWER, WIPE_TOWER_X, WIPE_TOWER_Y, WIPE_TOWER_WIDTH,
-                    WIPE_TOWER_ROTATION_ANGLE, COOLING_TUBE_*, PARKING_POS_RETRACTION, EXTRA_LOADING_MOVE.
-        Side effects: clears stale counters/pause/cache/accel state and configures wipe-tower bounds."""
-        self.reset_print_state(cancel=False, origin="ROME_INIT_PRINT")
-        self.configure_wipe_tower_from_params(param)
+        If armed by a preceding ROME_START_PRINT, consumes the one-shot latch and preserves mode,
+        cooling-tube, and WIPE_TOWER_* settings unless explicitly passed again on START_PRINT.
+        Otherwise performs a clean per-print state reset (while preserving UI infinite_spool)."""
+        if self._armed_by_rome_start_print:
+            self._armed_by_rome_start_print = False
+            if DEBUG_STATE:
+                self.gcode.respond_info(
+                    "[ROME-DBG-10] Consumed _armed_by_rome_start_print latch; skipping reset_print_state and preserving mode=%s, wipe_tower_configured=%s, infinite_spool=%s"
+                    % (self.mode, self.wipe_tower_configured, self.infinite_spool)
+                )
+            self.configure_wipe_tower_from_params(param, allow_short_aliases=False, preserve_existing=True)
+        else:
+            self.reset_print_state(cancel=False, reset_infinite_spool=False, origin="ROME_INIT_PRINT")
+            self.configure_wipe_tower_from_params(param, allow_short_aliases=False, preserve_existing=False)
 
     def cmd_ROME_CANCEL_PRINT(self, param):
         """Explicit G-code command to reset ROME state after print cancellation."""
-        self.reset_print_state(cancel=True, origin="ROME_CANCEL_PRINT")
+        self.reset_print_state(cancel=True, reset_infinite_spool=True, origin="ROME_CANCEL_PRINT")
 
     def cmd_ROME_SET_WIPE_TOWER(self, param):
         """Update wipe-tower bounds on demand (accepts WIPE_TOWER_X/X, WIPE_TOWER_WIDTH/WIDTH, etc.)."""
-        self.configure_wipe_tower_from_params(param, allow_short_aliases=True)
+        self.configure_wipe_tower_from_params(param, allow_short_aliases=True, preserve_existing=False)
 
     def cmd_ROME_STATUS(self, param):
         """Inspectable diagnostic command reporting ROME internal state and sensor flags to Mainsail."""
@@ -428,8 +505,10 @@ class ROME:
             "=== ROME_STATUS ===",
             "homed=%s | paused=%s | selected_filament=%s | tool_count=%d | rome_setup=%d"
             % (self.Homed, self.Paused, self.Selected_Filament, self.tool_count, self.rome_setup),
-            "mode=%s | cmd_origin=%s | filament_changes=%d | infinite_spool=%s | runout_detected=%s"
-            % (self.mode, self.cmd_origin, self.Filament_Changes, self.infinite_spool, self.runout_detected),
+            "mode=%s | cmd_origin=%s | armed_by_rome_start_print=%s | filament_changes=%d | infinite_spool=%s | runout_detected=%s"
+            % (self.mode, self.cmd_origin, self._armed_by_rome_start_print, self.Filament_Changes, self.infinite_spool, self.runout_detected),
+            "cooling_tube=(retract=%.2f, length=%.2f, park_retract=%.2f, extra_load=%.2f)"
+            % (self.cooling_tube_retraction, self.cooling_tube_length, self.parking_pos_retraction, self.extra_loading_move),
             "use_ooze_ex=%s | wipe_tower_configured=%s | wipe_tower_enabled=%s | ooze_ex_active=%s"
             % (self.use_ooze_ex, self.wipe_tower_configured, self.wipe_tower_enabled, self.is_ooze_ex_active()),
             "wipe_tower=(x=%.2f, y=%.2f, width=%.2f, angle=%.2f) | ooze_move_x=%.2f"
@@ -477,8 +556,10 @@ class ROME:
             self.gcode.run_script_from_command('_INFINITE_RESUME_AFTER_SWAP TOOL=' + str(tool))
 
     def cmd_SET_INFINITE_SPOOL(self, param):
+        """Toggle infinite_spool mode from Mainsail UI; preserved across ROME_START_PRINT / ROME_INIT_PRINT."""
         self.infinite_spool = not self.infinite_spool
-        #self.respond("Infinite Spool: " + str(self.infinite_spool))
+        if DEBUG_STATE:
+            self.gcode.respond_info("[ROME-DBG-12] Infinite spool toggled: infinite_spool=%s" % (self.infinite_spool,))
 
     def cmd_UNLOAD_ALL(self):
         self.respond("cmd_UNLOAD_ALL")

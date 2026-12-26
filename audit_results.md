@@ -15,13 +15,13 @@ Status Legend:
 
 | ID | Status | File & Lines | Finding | Notes / User Context |
 | :--- | :--- | :--- | :--- | :--- |
-| **S-01** | Open (Safety) | `reference/printer.cfg` L61–86 | `[temperature_sensor chamber_heater]` (`PF6`, heater core) has **no `min_temp`/`max_temp`** (defaults to `99999999.9°C` — never triggers MCU thermal shutdown). `[heater_generic chamber]` (`PF7`, ambient) has `max_temp: 150`, and `[verify_heater chamber]` has `check_gain_time: 2800` (~47 min), `hysteresis: 80`, duplicate `max_error: 3000`. | Review safe `max_temp` for `PF6` core sensor and `PF7` ambient chamber. |
-| **S-02** | Open (Bug) | `printer_custom/customconfig.cfg` L277–333 | `[tmc2209 stepper_z/z1/z2]` set `stealthchop_threshold: 1` (`1 mm/s`), forcing mid-move StealthChop/SpreadCycle switching on every Z move & Beacon probe ramp. | Should be `0` (SpreadCycle, RatOS default) or `999999` (pure StealthChop). |
-| **S-03** | Open (Review) | `printer_custom/customconfig.cfg` L126–142 | `[output_pin _fan_power_supply]` (`PD15`) has `shutdown_value: 1` contradicting `# Turn OFF if the MCU crashes`. | If `PD15` supplies `Dryer_fan` (`!PD14`, `shutdown_speed: 1.0`), `shutdown_value: 1` is required for crash cooling; verify wiring & fix comment or value. |
-| **S-04** | Open (Review) | `printer_custom/customconfig.cfg` L230–261 | `[tmc2209 stepper_x/y]` raised `run_current` to `1.5 A` while keeping `1.1 A` chopper registers (`driver_TBL/TOFF/HEND/HSTRT: 1/3/0/0`). | Minor; verify motor temps / recalculate chopper values if desired. |
+| **S-01** | **Intentional (Hardware-Protected)** | `reference/printer.cfg` L61–86 | `[temperature_sensor chamber_heater]` (`PF6`), `[heater_generic chamber]` (`PF7`, `max_temp: 150`), and `[verify_heater chamber]` (`check_gain_time: 2800`, `hysteresis: 80`). | **Closed by design (no config edits):** Chamber heater block downstream of the 130 mm radial fan has a dedicated physical thermal failsafe protecting the heater even without airflow; current Klipper thresholds operate without tripping it. |
+| **S-02** | **Resolved** | `printer_custom/customconfig.cfg` L268–310 | `[tmc2209 stepper_z/z1/z2]` had `stealthchop_threshold: 1` (`1 mm/s`), forcing mid-move StealthChop/SpreadCycle switching. | **Fixed:** Changed `stealthchop_threshold: 1` -> `0` (pure SpreadCycle) on `stepper_z`, `stepper_z1`, and `stepper_z2`. |
+| **S-03** | **Resolved** | `printer_custom/customconfig.cfg` L127–135 | `[output_pin _fan_power_supply]` (`PD15`) had `shutdown_value: 1` contradicting `# Turn OFF if the MCU crashes`. | **Fixed:** Kept `shutdown_value: 1` so `Dryer_fan` (`!PD14`, `shutdown_speed: 1.0`) retains rail power during MCU shutdown, and updated comments to match. |
+| **S-04** | **Intentional (Closed)** | `printer_custom/customconfig.cfg` L217–248 | `[tmc2209 stepper_x/y]` raised `run_current` to `1.5 A` while keeping `1.1 A` chopper registers (`driver_TBL/TOFF/HEND/HSTRT: 1/3/0/0`). | **Closed/unchanged:** Left XY chopper registers untouched so existing `input_shaper` calibration remains valid. |
 | **S-05** | **Intentional** | `reference/printer.cfg` L88–92 | `[idle_timeout] timeout: 21600` (6 hours). | **Confirmed intentional:** used for long heatsoaks and drying bags of desiccant pellets. |
 | **S-06** | **Intentional** | `printer_custom/custombeacon.cfg` L1–21 | `SCANBEACON_PLA` / `SCANBEACON_ASA` do not enable a PWM circulation fan. | **Confirmed intentional:** chamber circulation fan is hardwired always-on whenever printer power is on. |
-| **S-07** | **Intentional + Enhancement** | `printer_custom/customutils.cfg` L167, L189, L199 | `gradual_cooldown` and `stop_gradual` set `extruder` target to `5°C` after `TURN_OFF_HEATERS` to keep controller/Pi cooling fan running. | **Confirmed intentional** to prevent Pi overheating from chamber heat soak. **Requested enhancement:** add Pi-temp hysteresis watchdog (`>50°C` & `extruder.target==0` -> set `5°C`; `<42°C` & `extruder.target==5` & not printing/paused -> set `0°C`). |
+| **S-07** | **Resolved** | `printer_custom/customutils.cfg` L207–265 | `gradual_cooldown` and `stop_gradual` set `extruder` target to `5°C` after `TURN_OFF_HEATERS` to keep controller/Pi cooling fan running. | **Fixed:** Added `[delayed_gcode _pi_cooling_watchdog]` (30 s poll) + `[gcode_macro _PI_COOLING_WATCHDOG]` (`variable_enabled`/`variable_debug`): when idle (`not in ["printing", "paused"]`), sets `extruder=5°C` if Pi `>50.0°C` & all heaters (`extruder`, `heater_bed`, `chamber`, `Dryer_heater`) are `0`, and clears `extruder=0°C` if Pi `<42.0°C` & `extruder==5°C`. |
 | **S-08** | **Intentional** | `printer_custom/customconfig.cfg` L22, L682–741 | `hotend_heat_soak_time: 300` soaks extruder at full first-layer temp for 5 min before ROME `LOAD_TOOL`. | **Confirmed intentional:** heatsoaks hotend for Beacon thermal expansion offset; prime blob purges cooked plastic. |
 
 ---
@@ -48,7 +48,7 @@ Status Legend:
 | :--- | :--- | :--- | :--- | :--- |
 | **R-01** | **Resolved** | `klipper_macro/extruder_feeder.cfg`; `printer_custom/rome.cfg`; `klipper_extra/rome.py` | `extruder_feeder.cfg` included `rapido_hf.cfg` (`wipe_tower_acceleration: 10000`), and `after_change()` never restored previous `M204`. | **Fixed:** Commented out `rapido_hf.cfg` in `extruder_feeder.cfg`, set `wipe_tower_acceleration: 10000` explicitly in `rome.cfg`, and added `M204` save/restore around toolchanges (`save_and_set_wipe_tower_accel` / `restore_previous_accel`). |
 | **R-02** | **Resolved** | `klipper_extra/rome.py`; `printer_custom/customutils.cfg` | `ooze_ex` used hardcoded `wipe_tower_x = 170`, `wipe_tower_width = 60` without parsing `WIPE_TOWER_*` or clamping to bed limits. | **Fixed:** Added `WIPE_TOWER*` parsing (`ROME_INIT_PRINT` / `ROME_SET_WIPE_TOWER` / `ROME_START_PRINT`), axis-bounds clamping, `G90` assertion, and automatic stationary fallback when wipe-tower coordinates are absent or `WIPE_TOWER=0`. |
-| **R-03** | **Resolved** | `klipper_extra/rome.py`; `printer_custom/customutils.cfg` | Per-print state (`Filament_Changes`, `exchange_old_position`, `Paused`, `Homed`, `runout_detected`, `infinite_spool`, `Filament_Cache`) persisted across `START_PRINT` / `CANCEL_PRINT`. | **Fixed:** Added `ROME_INIT_PRINT` (called by `_USER_START_PRINT`), `ROME_CANCEL_PRINT`, transparent `CANCEL_PRINT` wrapper on `klippy:ready`, `ROME_END_PRINT` state reset, and `ROME_STATUS` inspector. |
+| **R-03** | **Resolved** | `klipper_extra/rome.py`; `printer_custom/customutils.cfg` | Per-print state (`Filament_Changes`, `exchange_old_position`, `Paused`, `Homed`, `runout_detected`, `infinite_spool`, `Filament_Cache`) persisted across `START_PRINT` / `CANCEL_PRINT`. | **Fixed:** Added `ROME_INIT_PRINT` (with `_armed_by_rome_start_print` one-shot latch so preceding `ROME_START_PRINT` `mode`/cooling-tube/`WIPE_TOWER_*` stay intact, and UI `infinite_spool` is preserved across print start), `ROME_CANCEL_PRINT`, wrapped `CANCEL_PRINT`, `ROME_END_PRINT` reset, and `ROME_STATUS` (`[ROME-DBG-01..12]`). |
 | **R-04** | Open (Bug) | `klipper_extra/rome.py` L364, L716–734, L788 | Unbounded `while` loop in `can_home()` and `99,999,999` / `99,999` synchronous `M400` loops in manual load/unload (`tool > tool_count`) freeze Klipper's G-code queue until `M112` / `FIRMWARE_RESTART`. | Cap loop iterations and fail cleanly into pause/error. |
 | **R-05** | Open (Bug) | `klipper_extra/rome.py` L258–304 | `cmd_UNLOAD_ALL(self)` missing `param` (`TypeError` via G-code), undefined `tool` (`NameError` on L284), and `select_tool(-1)` syncs all 4 feeders simultaneously (retracting parked spools 2–4). | Fix signature, variable, and per-feeder handling. |
 | **R-06** | Open (Bug) | `klipper_extra/rome.py` L85–97, L406–447, L520–560 | `feeder_3`/`feeder_4` sensors not looked up in `execute_handle_connect` and excluded from `infinite_spool`; `F_INSERT` unconditionally syncs inserted feeder to `extruder` and feeds `1410 mm` (spinning toolhead gears mid-print/pause). | Guard `F_INSERT` against active/paused print states; extend feeder lookup/infinite spool to 1–4. |
@@ -63,12 +63,31 @@ Status Legend:
 | ID | Status | File & Lines | Finding | Notes / Planned Action |
 | :--- | :--- | :--- | :--- | :--- |
 | **SYS-01** | **Resolved** | `printer_custom/crowsnest.conf`; `install.sh` | `log_level: verbose` with `delete_log: false` wrote verbose logs continuously to SD card across reboots. | **Fixed:** Added `printer_custom/crowsnest.conf` (`log_level: quiet`, `delete_log: true`) symlinked + backed up once by `install.sh` with `crowsnest` restart. |
-| **SYS-02** | Open (Review) | `reference/moonraker.conf` / `.moonraker.conf.bkp` L13; `customconfig.cfg` L65 | `RatOS/moonraker.conf` sets `enable_object_processing = False` while `customconfig.cfg` sets `bypass_post_processing: True`. Unless slicer emits native Klipper `EXCLUDE_OBJECT_DEFINE`, Mainsail exclude-object will be empty. | Add `[file_manager] enable_object_processing: True` in `moonraker.conf` if slicer doesn't emit native Klipper markers. |
-| **SYS-03** | Open (Review) | `reference/moonraker.conf` / `reference/printer.cfg` | `moonraker-timelapse` is installed in Moonraker, but `timelapse.cfg` is not `[include]`d in `printer.cfg`. | Include only if timelapse is desired. |
+| **SYS-02** | **Resolved** | `reference/moonraker.conf` L7–8 | `RatOS/moonraker.conf` sets `enable_object_processing = False` while `customconfig.cfg` sets `bypass_post_processing: True`. | **Fixed in `reference/moonraker.conf`:** Added `[file_manager] enable_object_processing: True` (apply same 2-line block once to live `~/printer_data/config/moonraker.conf` on Pi). |
+| **SYS-03** | **Intentional (Closed)** | `reference/moonraker.conf` / `reference/printer.cfg` | `moonraker-timelapse` is installed in Moonraker, while `timelapse.cfg` is not `[include]`d in `printer.cfg`. | **Closed as intentional:** `timelapse.cfg` kept unincluded. |
 
 ---
 
-## 5. RatOS 2.1.0 Migration Backlog (Deferred Until Upgrade)
+## 5. Remaining Open RC3 Ticket Queue (Suggested Small Batches)
+
+* **Batch 2 — `START_PRINT` Hooks, Beacon Macros & PA Fallback (`M-02`..`M-09`):**
+  * `M-02`: Fix unexpanded `[first_layer_bed_temperature]` / `[chamber_temp]` tokens in `_USER_START_PRINT_BEFORE_HOMING`.
+  * `M-03`: Harden `TOOL` / `INITIAL_TOOL` and comma-separated `EXTRUDER_TEMP` parsing in `_USER_START_PRINT_AFTER_HEATING_EXTRUDER`.
+  * `M-04`: Stop clobbering `bed_heat_soak_time` in `_USER_START_PRINT_AFTER_HEATING_BED` and review chamber wait threshold (`>45°C`) / `chamber_heater` max wait.
+  * `M-05`: Fix `HEAT_AND_WAIT` echo, `SENSOR="heater_generic chamber"`, `TURN_OFF_HEATERS_CUSTOM`, undefined `M81`, and `gradual_cooldown` chamber step-down.
+  * `M-06` & `M-07`: Fix `SETBEACON_PLA` `'Contact_050_30_C'` typo & inner quotes, `MAXIMUM=` spacing, Jinja read-after-write echo in `custombeacon.cfg`, and default `beacon_scan_compensation_profile` in `customconfig.cfg`.
+  * `M-08`: Remove shadowed `_UNLOAD_FROM_NOZZLE_TO_PARKING_POSITION` in `custommacros.cfg` and fix `TIP_FORMING`.
+  * `M-09`: Add boot/print-start PA fallback across `extruder` + `rome_extruder_1..4`.
+* **Batch 3 — `rome.py` & Sensor Hardening (`R-04`..`R-09`):**
+  * `R-04`: Replace unbounded / multi-hour synchronous `M400` loops in `can_home()` and manual load/unload (`tool > tool_count`) with bounded timeouts.
+  * `R-05`: Fix `cmd_UNLOAD_ALL(self, param)` signature, undefined `tool`, and all-feeder `select_tool(-1)` retraction.
+  * `R-06` & `R-07`: Guard `F_INSERT` against active/paused prints, extend `infinite_spool` to feeders 1–4, and fix `pause_on_runout: True` pausing on inactive feeder runout.
+  * `R-08`: Separate toolchange `SAVE_GCODE_STATE` name from `PAUSE_state` and align `_PAUSE_ROME`/`_RESUME_ROME` with RatOS `PAUSE`/`RESUME`.
+  * `R-09`: Fix `uncache_all()` off-by-one (`tool_count - 1`) and re-enable `_EXTRUDER_ERROR` console visibility in `rome.cfg`.
+
+---
+
+## 6. RatOS 2.1.0 Migration Backlog (Deferred Until Upgrade)
 
 1. Remove legacy `_START_PRINT_AFTER_HEATING_EXTRUDER` override in `rome/klipper_macro/base/macros.cfg` (drops `X0/X1/Y0/Y1/INITIAL_TOOLHEAD/BOTH_TOOLHEADS/IDEX_MODE` from `PRIME_BLOB`/`PRIME_LINE`).
 2. Retire forked RC3 `START_PRINT` & `_START_PRINT_BED_MESH` in `rome/printer_custom/customconfig.cfg` (move customizations strictly into `_USER_START_PRINT_*` hooks).
