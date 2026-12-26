@@ -5,7 +5,7 @@
 - Editable source files live inside `rome/` (our unified V-Core 3.1 + ROME repository):
   - `rome/klipper_extra/` — Klipper Python extra (`rome.py`), symlinked into `~/klipper/klippy/extras/`.
   - `rome/klipper_macro/` — ROME base, feeder, hotend, sensor, and MMU configs, symlinked into `~/printer_data/config/rome/`.
-  - `rome/printer_custom/` — Active V-Core 3.1 printer overrides (`customconfig.cfg`, `custommacros.cfg`, `customutils.cfg`, `custombeacon.cfg`, `buttons.cfg`, `rome.cfg`), symlinked into `~/printer_data/config/` by `install.sh` after backing up any existing local non-symlink files once into `~/printer_data/config/pre_git_backup/`.
+  - `rome/printer_custom/` — Active V-Core 3.1 printer & service overrides (`customconfig.cfg`, `custommacros.cfg`, `customutils.cfg`, `custombeacon.cfg`, `buttons.cfg`, `rome.cfg`, `crowsnest.conf`), symlinked into `~/printer_data/config/` by `install.sh` after backing up any existing local non-symlink files once into `~/printer_data/config/pre_git_backup/`.
   - `rome/reference/` — Sanitized disaster-recovery snapshots of `printer.cfg` and `moonraker.conf` (never symlinked by `install.sh`). Keep `printer.cfg` local on the Pi so Klipper `SAVE_CONFIG` stays writable. Never commit passwords, API keys, tokens, webhooks, or private credentials.
 
 ## 2. Shared Macros, `SAVE_CONFIG` Boundaries & Non-Breaking Changes

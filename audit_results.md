@@ -4,6 +4,7 @@ Comprehensive audit of `rome/` (`klipper_extra/`, `klipper_macro/`, `printer_cus
 
 Status Legend:
 - **Open (Safety / Bug):** Active defect or hazard to review/fix.
+- **Resolved:** Fixed in working tree (`rome/`).
 - **Slicer-Handled (Fallback Recommended):** Normally handled in slicer profiles, but lacks a safe Klipper fallback.
 - **Intentional / By Design:** Confirmed expected behavior on this machine (documented to prevent accidental "fixes").
 - **RatOS 2.1.0 Backlog:** Deferred until migrating off RC3 to RatOS 2.1.0 final.
@@ -29,7 +30,7 @@ Status Legend:
 
 | ID | Status | File & Lines | Finding | Notes / Planned Action |
 | :--- | :--- | :--- | :--- | :--- |
-| **M-01** | **Open (Planned)** | `printer_custom/buttons.cfg` L1–11 | `[gcode_button my_gcode_button_high]` (`!PG15`) checks `state == "printing"` -> `RESUME`, else -> `DRYING`. Pressing while **paused** triggers `DRYING` (drops bed to `60°C`, extruder to `5°C`). | **In active fix plan.** |
+| **M-01** | **Resolved** | `printer_custom/buttons.cfg` L1–20 | `[gcode_button my_gcode_button_high]` (`!PG15`) checked `state == "printing"` -> `RESUME`, else -> `DRYING`. | **Fixed:** `RESUME` only when `state == "paused"`, `DRYING` only when `standby`/`complete`/`cancelled`, ignored while `printing`/`error`. |
 | **M-02** | Open (Bug) | `printer_custom/customutils.cfg` L18–22 | `_USER_START_PRINT_BEFORE_HOMING` contains literal unexpanded slicer placeholders `TARGET=[first_layer_bed_temperature]` and `TARGET=[chamber_temp]`. | Klipper cannot parse bracketed placeholders as floats. |
 | **M-03** | Open (Bug) | `printer_custom/customutils.cfg` L64–72 | `_USER_START_PRINT_AFTER_HEATING_EXTRUDER` reads `params.TOOL|default(-2)|int` (`TOOL=-1` crashes `LOAD_TOOL` if slicer sends `INITIAL_TOOL`), and `params.EXTRUDER_TEMP|default(150)|int` evaluates to `0` on comma-separated temps (`250,250`). | Check against active slicer Start G-code and add safe fallback parsing. |
 | **M-04** | Open (Bug) | `printer_custom/customutils.cfg` L35–56 | `_USER_START_PRINT_AFTER_HEATING_BED` resets `bed_heat_soak_time = 1200` on every print (undoing `No_Soak`/`Set_Heatsoak` for next print), skips waiting when `chamber_temp <= 45`, and `TEMPERATURE_WAIT ... MAXIMUM={chamber_temp + 18}` on `chamber_heater` can stall if heater core stays hot. | Review desired chamber wait & heatsoak persistence behavior. |
@@ -45,9 +46,9 @@ Status Legend:
 
 | ID | Status | File & Lines | Finding | Notes / Planned Action |
 | :--- | :--- | :--- | :--- | :--- |
-| **R-01** | **Open (Planned)** | `klipper_macro/extruder_feeder.cfg` L47; `klipper_extra/rome.py` L871, L883 | `extruder_feeder.cfg` includes `rapido_hf.cfg` (`wipe_tower_acceleration: 10000`), overriding `base/config.cfg` (`5000`); `before_change()` emits `M204 S10000` and `after_change()` **never restores previous print acceleration**. | **In active fix plan.** |
-| **R-02** | **Open (Planned)** | `klipper_extra/rome.py` L569–572, L859–869 | `ooze_ex` uses hardcoded `wipe_tower_x = 170`, `wipe_tower_width = 60` (`cmd_ROME_START_PRINT` never parses `WIPE_TOWER_*` and isn't called by `START_PRINT`), risking oozing travel across printed parts. | **In active fix plan.** |
-| **R-03** | **Open (Planned)** | `klipper_extra/rome.py` L215–238 | Because `START_PRINT`/`CANCEL_PRINT` are used instead of `ROME_START_PRINT`, per-print state (`Filament_Changes`, `exchange_old_position`, `Paused`, `Homed`, `runout_detected`, `infinite_spool`, `Filament_Cache`) is not reset between/after cancelled prints. | **In active fix plan.** |
+| **R-01** | **Resolved** | `klipper_macro/extruder_feeder.cfg`; `printer_custom/rome.cfg`; `klipper_extra/rome.py` | `extruder_feeder.cfg` included `rapido_hf.cfg` (`wipe_tower_acceleration: 10000`), and `after_change()` never restored previous `M204`. | **Fixed:** Commented out `rapido_hf.cfg` in `extruder_feeder.cfg`, set `wipe_tower_acceleration: 10000` explicitly in `rome.cfg`, and added `M204` save/restore around toolchanges (`save_and_set_wipe_tower_accel` / `restore_previous_accel`). |
+| **R-02** | **Resolved** | `klipper_extra/rome.py`; `printer_custom/customutils.cfg` | `ooze_ex` used hardcoded `wipe_tower_x = 170`, `wipe_tower_width = 60` without parsing `WIPE_TOWER_*` or clamping to bed limits. | **Fixed:** Added `WIPE_TOWER*` parsing (`ROME_INIT_PRINT` / `ROME_SET_WIPE_TOWER` / `ROME_START_PRINT`), axis-bounds clamping, `G90` assertion, and automatic stationary fallback when wipe-tower coordinates are absent or `WIPE_TOWER=0`. |
+| **R-03** | **Resolved** | `klipper_extra/rome.py`; `printer_custom/customutils.cfg` | Per-print state (`Filament_Changes`, `exchange_old_position`, `Paused`, `Homed`, `runout_detected`, `infinite_spool`, `Filament_Cache`) persisted across `START_PRINT` / `CANCEL_PRINT`. | **Fixed:** Added `ROME_INIT_PRINT` (called by `_USER_START_PRINT`), `ROME_CANCEL_PRINT`, transparent `CANCEL_PRINT` wrapper on `klippy:ready`, `ROME_END_PRINT` state reset, and `ROME_STATUS` inspector. |
 | **R-04** | Open (Bug) | `klipper_extra/rome.py` L364, L716–734, L788 | Unbounded `while` loop in `can_home()` and `99,999,999` / `99,999` synchronous `M400` loops in manual load/unload (`tool > tool_count`) freeze Klipper's G-code queue until `M112` / `FIRMWARE_RESTART`. | Cap loop iterations and fail cleanly into pause/error. |
 | **R-05** | Open (Bug) | `klipper_extra/rome.py` L258–304 | `cmd_UNLOAD_ALL(self)` missing `param` (`TypeError` via G-code), undefined `tool` (`NameError` on L284), and `select_tool(-1)` syncs all 4 feeders simultaneously (retracting parked spools 2–4). | Fix signature, variable, and per-feeder handling. |
 | **R-06** | Open (Bug) | `klipper_extra/rome.py` L85–97, L406–447, L520–560 | `feeder_3`/`feeder_4` sensors not looked up in `execute_handle_connect` and excluded from `infinite_spool`; `F_INSERT` unconditionally syncs inserted feeder to `extruder` and feeds `1410 mm` (spinning toolhead gears mid-print/pause). | Guard `F_INSERT` against active/paused print states; extend feeder lookup/infinite spool to 1–4. |
@@ -61,7 +62,7 @@ Status Legend:
 
 | ID | Status | File & Lines | Finding | Notes / Planned Action |
 | :--- | :--- | :--- | :--- | :--- |
-| **SYS-01** | **Open (Planned)** | `rc3_snapshot_ref/config/crowsnest.conf` L31–33 (live Pi) | `log_level: verbose` with `delete_log: false` writes verbose logs continuously to SD card across reboots. | **In active fix plan** (`log_level: quiet`, `delete_log: true`). |
+| **SYS-01** | **Resolved** | `printer_custom/crowsnest.conf`; `install.sh` | `log_level: verbose` with `delete_log: false` wrote verbose logs continuously to SD card across reboots. | **Fixed:** Added `printer_custom/crowsnest.conf` (`log_level: quiet`, `delete_log: true`) symlinked + backed up once by `install.sh` with `crowsnest` restart. |
 | **SYS-02** | Open (Review) | `reference/moonraker.conf` / `.moonraker.conf.bkp` L13; `customconfig.cfg` L65 | `RatOS/moonraker.conf` sets `enable_object_processing = False` while `customconfig.cfg` sets `bypass_post_processing: True`. Unless slicer emits native Klipper `EXCLUDE_OBJECT_DEFINE`, Mainsail exclude-object will be empty. | Add `[file_manager] enable_object_processing: True` in `moonraker.conf` if slicer doesn't emit native Klipper markers. |
 | **SYS-03** | Open (Review) | `reference/moonraker.conf` / `reference/printer.cfg` | `moonraker-timelapse` is installed in Moonraker, but `timelapse.cfg` is not `[include]`d in `printer.cfg`. | Include only if timelapse is desired. |
 

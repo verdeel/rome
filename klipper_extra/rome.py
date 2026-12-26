@@ -1,23 +1,39 @@
 import time
-from ssl import SSLSocket
 from math import fabs
-from re import T
 import logging
+
+# -----------------------------------------------------------------------------------------------------------------------------
+# Diagnostic Flags (toggle off to silence non-error [ROME-DBG-xx] console output)
+# -----------------------------------------------------------------------------------------------------------------------------
+DEBUG_STATE = True
+DEBUG_ACCEL = True
+DEBUG_OOZE_EX = True
 
 
 class ROME:
+    """Klipper [rome] extra managing 4-feeder multi-extruder synchronization,
+    toolhead filament sensing, toolchange unload/load sequences, and ooze_ex."""
 
     # -----------------------------------------------------------------------------------------------------------------------------
     # Initialize
     # -----------------------------------------------------------------------------------------------------------------------------
     def __init__(self, config):
+        """Initialize ROME object from [rome] config section and register G-code/events."""
         self.config = config
         self.printer = self.config.get_printer()
         self.reactor = self.printer.get_reactor()
         self.gcode = self.printer.lookup_object('gcode')
+        self.toolhead = None
+        self.extruder = None
+        self.pheaters = None
+        self.heater = None
+        self.heater_timeout_handler = None
+        self._orig_cancel_print_handler = None
         self.toolhead_filament_sensor = self.printer.lookup_object("filament_switch_sensor toolhead_filament_sensor")
         self.f1_filament_sensor = None
         self.f2_filament_sensor = None
+        self.f3_filament_sensor = None
+        self.f4_filament_sensor = None
         self.y1_filament_sensor = None
         self.y2_filament_sensor = None
         self.z_filament_sensor = None
@@ -27,6 +43,7 @@ class ROME:
         self.register_handle_connect()
 
     def load_settings(self):
+        """Read [rome] configuration parameters and initialize default runtime state."""
         self.idler_stepper = None
 
         self.rome_setup = self.config.getint('rome_setup', 0)
@@ -41,17 +58,23 @@ class ROME:
         self.unload_filament_after_print = self.config.getfloat('unload_filament_after_print', 1)
         self.wipe_tower_acceleration = self.config.getfloat('wipe_tower_acceleration', 5000.0)
         self.use_ooze_ex = self.config.getfloat('use_ooze_ex', 1)
-        
 
         self.runout_detected = False
         self.infinite_spool = False
         self.busy = False
+        self.prev_max_accel = None
+        self.wipe_tower_configured = False
+        self.wipe_tower_enabled = False
+        self.wipe_tower_x = 0.0
+        self.wipe_tower_y = 0.0
+        self.wipe_tower_width = 0.0
+        self.wipe_tower_rotation_angle = 0.0
 
         if self.config.getfloat('use_filament_caching', 1) == 1:
             self.use_filament_caching = True
         else:
             self.use_filament_caching = False
-                                                                             
+
         if self.config.getfloat('extruder_push_and_pull_test', 1) == 1:
             self.extruder_push_and_pull_test = True
         else:
@@ -68,9 +91,12 @@ class ROME:
         self.parking_position_to_nozzle_mm = self.config.getfloat('parking_position_to_nozzle_mm', 65.0)
 
     def register_handle_connect(self):
+        """Subscribe to Klipper lifecycle events for object lookup and macro wrapping."""
         self.printer.register_event_handler("klippy:connect", self.execute_handle_connect)
+        self.printer.register_event_handler("klippy:ready", self.execute_handle_ready)
 
     def execute_handle_connect(self):
+        """Resolve printer motion, heater, optional MMU stepper, and filament sensor objects."""
         self.toolhead = self.printer.lookup_object('toolhead')
         self.extruder = self.printer.lookup_object('extruder')
         self.pheaters = self.printer.lookup_object('heaters')
@@ -90,12 +116,162 @@ class ROME:
                 self.f1_filament_sensor = filament_sensor[1]
             if sensor_name == 'feeder_2_filament_sensor':
                 self.f2_filament_sensor = filament_sensor[1]
+            if sensor_name == 'feeder_3_filament_sensor':
+                self.f3_filament_sensor = filament_sensor[1]
+            if sensor_name == 'feeder_4_filament_sensor':
+                self.f4_filament_sensor = filament_sensor[1]
             if sensor_name == 'y1_filament_sensor':
                 self.y1_filament_sensor = filament_sensor[1]
             if sensor_name == 'y2_filament_sensor':
                 self.y2_filament_sensor = filament_sensor[1]
             if sensor_name == 'z_filament_sensor':
                 self.z_filament_sensor = filament_sensor[1]
+
+    def execute_handle_ready(self):
+        """Wrap CANCEL_PRINT once Klipper is ready so cancelled prints reset ROME state
+        without creating a rename_existing conflict with RatOS's CANCEL_PRINT macro."""
+        if self._orig_cancel_print_handler is not None:
+            return
+        prev_desc = self.gcode.gcode_help.get('CANCEL_PRINT', 'Cancel the current print')
+        orig_handler = self.gcode.register_command('CANCEL_PRINT', None)
+        if orig_handler is not None:
+            self._orig_cancel_print_handler = orig_handler
+            self.gcode.register_command(
+                'CANCEL_PRINT', self._handle_wrapped_cancel_print, desc=prev_desc
+            )
+            if DEBUG_STATE:
+                self.gcode.respond_info("[ROME-DBG-04] Wrapped CANCEL_PRINT with ROME state reset hook")
+
+    def _handle_wrapped_cancel_print(self, param):
+        """Invoke RatOS's native CANCEL_PRINT handler, then clean up ROME per-print state."""
+        try:
+            if self._orig_cancel_print_handler is not None:
+                self._orig_cancel_print_handler(param)
+        finally:
+            self.reset_print_state(cancel=True, origin="CANCEL_PRINT")
+
+    # -----------------------------------------------------------------------------------------------------------------------------
+    # Per-Print State & Wipe-Tower Management
+    # -----------------------------------------------------------------------------------------------------------------------------
+    def reset_print_state(self, cancel=False, origin="init"):
+        """Reset per-print counters, flags, cache, wipe-tower bounds, and pending M204 override.
+        When cancel=True, also restores any active M204 override, clears Homed, and disables
+        the toolhead runout sensor."""
+        if cancel and self.toolhead is not None:
+            self.restore_previous_accel()
+        else:
+            self.prev_max_accel = None
+
+        self.mode = "native"
+        self.infinite_spool = False
+        self.runout_detected = False
+        self.Paused = False
+        self.Filament_Changes = 0
+        self.ooze_move_x = 0
+        self.exchange_old_position = None
+        self.Filament_Cache = [False] * self.tool_count
+
+        self.wipe_tower_configured = False
+        self.wipe_tower_enabled = False
+        self.wipe_tower_x = 0.0
+        self.wipe_tower_y = 0.0
+        self.wipe_tower_width = 0.0
+        self.wipe_tower_rotation_angle = 0.0
+
+        if cancel:
+            self.Homed = False
+            if self.toolhead_filament_sensor is not None:
+                self.disable_toolhead_filament_sensor()
+
+        if DEBUG_STATE:
+            self.gcode.respond_info(
+                "[ROME-DBG-01] Reset per-print state (origin=%s, cancel=%s, homed=%s)"
+                % (origin, cancel, self.Homed)
+            )
+
+    def configure_wipe_tower_from_params(self, param, allow_short_aliases=False):
+        """Parse optional slicer wipe-tower and mode parameters from START_PRINT / ROME_INIT_PRINT.
+        Parameters (all optional):
+          WIPE_TOWER: 1/0 or true/false (plus ENABLE when allow_short_aliases=True)
+          WIPE_TOWER_X, WIPE_TOWER_Y, WIPE_TOWER_WIDTH, WIPE_TOWER_ROTATION_ANGLE
+            (plus X, Y, WIDTH, ANGLE aliases only when allow_short_aliases=True)
+          COOLING_TUBE_RETRACTION, COOLING_TUBE_LENGTH, PARKING_POS_RETRACTION, EXTRA_LOADING_MOVE
+        Side effects: updates self.mode and self.wipe_tower_*; disables ooze_ex X-moves when
+        no valid wipe tower coordinates are supplied."""
+        ct_retract = param.get_float('COOLING_TUBE_RETRACTION', 0.0)
+        ct_length = param.get_float('COOLING_TUBE_LENGTH', 0.0)
+        park_retract = param.get_float('PARKING_POS_RETRACTION', 0.0)
+        extra_load = param.get_float('EXTRA_LOADING_MOVE', 0.0)
+        if ct_retract == 0.0 and ct_length == 0.0 and park_retract == 0.0 and extra_load == 0.0:
+            self.mode = "native"
+        else:
+            self.mode = "slicer"
+
+        raw_wt = param.get('WIPE_TOWER', param.get('ENABLE', None) if allow_short_aliases else None)
+        wt_explicitly_disabled = False
+        if raw_wt is not None:
+            wt_str = str(raw_wt).strip().lower()
+            if wt_str in ('0', 'false', 'no', 'off'):
+                wt_explicitly_disabled = True
+
+        wt_x = param.get_float('WIPE_TOWER_X', param.get_float('X', None) if allow_short_aliases else None)
+        wt_y = param.get_float('WIPE_TOWER_Y', param.get_float('Y', 0.0) if allow_short_aliases else 0.0)
+        wt_w = param.get_float('WIPE_TOWER_WIDTH', param.get_float('WIDTH', None) if allow_short_aliases else None)
+        wt_angle = param.get_float('WIPE_TOWER_ROTATION_ANGLE', param.get_float('ANGLE', 0.0) if allow_short_aliases else 0.0)
+
+        if not wt_explicitly_disabled and wt_x is not None and wt_w is not None and wt_w > 0.0:
+            self.wipe_tower_x = wt_x
+            self.wipe_tower_y = wt_y if wt_y is not None else 0.0
+            self.wipe_tower_width = wt_w
+            self.wipe_tower_rotation_angle = wt_angle if wt_angle is not None else 0.0
+            self.wipe_tower_enabled = True
+            self.wipe_tower_configured = True
+            if DEBUG_OOZE_EX:
+                self.gcode.respond_info(
+                    "[ROME-DBG-02] Wipe tower configured for ooze_ex (x=%.2f, y=%.2f, width=%.2f, angle=%.2f)"
+                    % (self.wipe_tower_x, self.wipe_tower_y, self.wipe_tower_width, self.wipe_tower_rotation_angle)
+                )
+        else:
+            self.wipe_tower_enabled = False
+            self.wipe_tower_configured = False
+            if DEBUG_OOZE_EX:
+                self.gcode.respond_info(
+                    "[ROME-DBG-03] Wipe tower coordinates not active (WIPE_TOWER=%s, X=%s, WIDTH=%s); ooze_ex X-moves skipped for this print"
+                    % (raw_wt, wt_x, wt_w)
+                )
+
+    def is_ooze_ex_active(self):
+        """Return True only when an active slicer toolchange has valid wipe-tower bounds for ooze_ex."""
+        return (
+            self.cmd_origin == "rome"
+            and self.exchange_old_position is not None
+            and self.use_ooze_ex != 0
+            and self.wipe_tower_configured
+            and self.wipe_tower_enabled
+            and self.wipe_tower_width > 0.0
+        )
+
+    def save_and_set_wipe_tower_accel(self):
+        """Cache active toolhead max_accel and apply wipe_tower_acceleration via M204."""
+        th_status = self.toolhead.get_status(self.reactor.monotonic())
+        self.prev_max_accel = float(th_status['max_accel'])
+        self.gcode.run_script_from_command('M204 S' + str(self.wipe_tower_acceleration))
+        if DEBUG_ACCEL:
+            self.gcode.respond_info(
+                "[ROME-DBG-05] Saved max_accel=%.1f and set wipe_tower_acceleration=%.1f"
+                % (self.prev_max_accel, self.wipe_tower_acceleration)
+            )
+
+    def restore_previous_accel(self):
+        """Restore the pre-toolchange max_accel via M204 if one was saved."""
+        if self.prev_max_accel is not None:
+            restored = self.prev_max_accel
+            self.prev_max_accel = None
+            self.gcode.run_script_from_command('M204 S' + str(restored))
+            if DEBUG_ACCEL:
+                self.gcode.respond_info(
+                    "[ROME-DBG-06] Restored max_accel=%.1f after toolchange" % (restored,)
+                )
 
     # -----------------------------------------------------------------------------------------------------------------------------
     # Heater Timeout Handler
@@ -137,6 +313,10 @@ class ROME:
         self.gcode.register_command('F_INSERT', self.cmd_F_INSERT, desc=("F_INSERT"))
         self.gcode.register_command('UNLOAD_ALL', self.cmd_UNLOAD_ALL, desc=("UNLOAD_ALL"))
         self.gcode.register_command('_SET_INFINITE_SPOOL', self.cmd_SET_INFINITE_SPOOL, desc=("SET_INFINITE_SPOOL"))
+        self.gcode.register_command('ROME_INIT_PRINT', self.cmd_ROME_INIT_PRINT, desc=("Reset ROME per-print state and configure optional wipe-tower bounds"))
+        self.gcode.register_command('ROME_CANCEL_PRINT', self.cmd_ROME_CANCEL_PRINT, desc=("Reset ROME state after a cancelled print"))
+        self.gcode.register_command('ROME_SET_WIPE_TOWER', self.cmd_ROME_SET_WIPE_TOWER, desc=("Configure wipe-tower coordinates for ooze_ex"))
+        self.gcode.register_command('ROME_STATUS', self.cmd_ROME_STATUS, desc=("Display current ROME internal state and sensor status"))
 
     def cmd_SELECT_TOOL(self, param):
         tool = param.get_int('TOOL', None, minval=-1, maxval=self.tool_count+2)
@@ -203,34 +383,63 @@ class ROME:
                 self.uncache_all()
             
         self.Homed = False
+        self.reset_print_state(cancel=False, origin="ROME_END_PRINT")
 
-        #self.respond("start gradual bed cooling")    
-        self.gcode.run_script_from_command("UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=1")    
+        #self.respond("start gradual bed cooling")
+        self.gcode.run_script_from_command("UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=1")
 
     def cmd_ROME_START_PRINT(self, param):
-
+        """Legacy standalone ROME start-print command (resets state, configures mode/wipe tower, runs G28)."""
         self.cmd_origin = "rome"
-        self.mode = "native"
-        self.infinite_spool = False
-        self.Filament_Changes = 0
-        self.exchange_old_position = None
-
-        self.Filament_Cache = []
-        for i in range(1, self.tool_count + 1):
-            self.Filament_Cache.append(False)
-
-     
-        cooling_tube_retraction = param.get_float('COOLING_TUBE_RETRACTION', None, minval=0, maxval=999) 
-        cooling_tube_length = param.get_float('COOLING_TUBE_LENGTH', None, minval=0, maxval=999) 
-        parking_pos_retraction = param.get_float('PARKING_POS_RETRACTION', None, minval=0, maxval=999) 
-        extra_loading_move = param.get_float('EXTRA_LOADING_MOVE', None, minval=-999, maxval=999) 
-
-        if cooling_tube_retraction == 0 and cooling_tube_length == 0 and parking_pos_retraction == 0 and extra_loading_move == 0:
-            self.mode = "native"
-        else:
-            self.mode = "slicer"
-       
+        self.reset_print_state(cancel=False, origin="ROME_START_PRINT")
+        self.configure_wipe_tower_from_params(param)
         self.gcode.run_script_from_command("G28")
+
+    def cmd_ROME_INIT_PRINT(self, param):
+        """Per-print initialization hook called from RatOS _USER_START_PRINT without running G28.
+        Expected state: start of START_PRINT.
+        Parameters: optional WIPE_TOWER, WIPE_TOWER_X, WIPE_TOWER_Y, WIPE_TOWER_WIDTH,
+                    WIPE_TOWER_ROTATION_ANGLE, COOLING_TUBE_*, PARKING_POS_RETRACTION, EXTRA_LOADING_MOVE.
+        Side effects: clears stale counters/pause/cache/accel state and configures wipe-tower bounds."""
+        self.reset_print_state(cancel=False, origin="ROME_INIT_PRINT")
+        self.configure_wipe_tower_from_params(param)
+
+    def cmd_ROME_CANCEL_PRINT(self, param):
+        """Explicit G-code command to reset ROME state after print cancellation."""
+        self.reset_print_state(cancel=True, origin="ROME_CANCEL_PRINT")
+
+    def cmd_ROME_SET_WIPE_TOWER(self, param):
+        """Update wipe-tower bounds on demand (accepts WIPE_TOWER_X/X, WIPE_TOWER_WIDTH/WIDTH, etc.)."""
+        self.configure_wipe_tower_from_params(param, allow_short_aliases=True)
+
+    def cmd_ROME_STATUS(self, param):
+        """Inspectable diagnostic command reporting ROME internal state and sensor flags to Mainsail."""
+        th_trig = self.toolhead_filament_sensor_triggered() if self.toolhead_filament_sensor else None
+        f_states = []
+        for idx, sensor in enumerate(
+            [self.f1_filament_sensor, self.f2_filament_sensor, self.f3_filament_sensor, self.f4_filament_sensor],
+            start=1,
+        ):
+            if sensor is not None:
+                f_states.append("F%d=%s" % (idx, bool(sensor.runout_helper.filament_present)))
+            else:
+                f_states.append("F%d=unregistered" % (idx,))
+        lines = [
+            "=== ROME_STATUS ===",
+            "homed=%s | paused=%s | selected_filament=%s | tool_count=%d | rome_setup=%d"
+            % (self.Homed, self.Paused, self.Selected_Filament, self.tool_count, self.rome_setup),
+            "mode=%s | cmd_origin=%s | filament_changes=%d | infinite_spool=%s | runout_detected=%s"
+            % (self.mode, self.cmd_origin, self.Filament_Changes, self.infinite_spool, self.runout_detected),
+            "use_ooze_ex=%s | wipe_tower_configured=%s | wipe_tower_enabled=%s | ooze_ex_active=%s"
+            % (self.use_ooze_ex, self.wipe_tower_configured, self.wipe_tower_enabled, self.is_ooze_ex_active()),
+            "wipe_tower=(x=%.2f, y=%.2f, width=%.2f, angle=%.2f) | ooze_move_x=%.2f"
+            % (self.wipe_tower_x, self.wipe_tower_y, self.wipe_tower_width, self.wipe_tower_rotation_angle, self.ooze_move_x),
+            "wipe_tower_accel=%.1f | prev_max_accel=%s | exchange_old_pos=%s"
+            % (self.wipe_tower_acceleration, self.prev_max_accel, self.exchange_old_position),
+            "filament_cache=%s | toolhead_sensor=%s | feeders=[%s]"
+            % (self.Filament_Cache, th_trig, ", ".join(f_states)),
+        ]
+        self.gcode.respond_info("\n".join(lines))
 
     ##########################################################################        
     ####################################################################################################
@@ -262,6 +471,7 @@ class ROME:
             self.gcode.run_script_from_command('_AUTOLOAD_RESUME_AFTER_INSERT TOOL=' + str(tool))
 
     def cmd_F_RUNOUT(self, param):
+        self.cmd_origin = "gcode"
         tool = param.get_int('TOOL', None, minval=0, maxval=self.tool_count)
         if self.filament_runout(tool):
             self.gcode.run_script_from_command('_INFINITE_RESUME_AFTER_SWAP TOOL=' + str(tool))
@@ -601,28 +811,22 @@ class ROME:
     ooze_move_x = 0
     exchange_old_position = None
 
-    wipe_tower_x = 170
-    wipe_tower_y = 140
-    wipe_tower_width = 60
-    wipe_tower_rotation_angle = 0
-
     def change_tool(self, tool):
+        """Execute a slicer toolchange (0-indexed tool -> 1-indexed feeder), preserving print M204."""
         self.respond("&&&&&&& change_tool : " + str(tool + 1))
-        #self.respond("changes !!! " + str(self.Filament_Changes))
-        
         self.cmd_origin = "rome"
 
         # change tool
         self.before_change()
-        
+
         self.respond("PRE LOAD_TOOL")
-        #self.respond('mode: ' + self.cmd_origin)
-        
+
         if not self.load_tool(tool + 1, -1, self.use_filament_caching):
+            self.restore_previous_accel()
             # send notification
             self.gcode.run_script_from_command('_EXTRUDER_ERROR EXTRUDER=' + str(tool))
             return False
-     
+
         self.after_change()
 
         self.Filament_Changes = self.Filament_Changes + 1
@@ -838,13 +1042,15 @@ class ROME:
         return True
 
     def before_change(self):
-        #self.respond("^^^ before change")
+        """Prepare toolhead state, ooze_ex target, and wipe-tower acceleration before tool swap."""
         if self.mode == "native":
             self.before_change_rome_native()
         elif self.mode == "slicer":
             self.before_change_rome_slicer()
-        
+
     def after_change(self):
+        """Restore pre-toolchange M204 acceleration, disable toolhead runout sensor, and notify."""
+        self.restore_previous_accel()
         self.disable_toolhead_filament_sensor()
 
         # send notification
@@ -855,34 +1061,54 @@ class ROME:
     # -----------------------------------------------------------------------------------------------------------------------------
 
     def before_change_rome_native(self):
-        #self.respond("before_change_rome_native")
+        """Save position, compute clamped wipe-tower ooze_ex X target if configured, set M204, and retract 2 mm."""
         self.gcode.run_script_from_command('SAVE_GCODE_STATE NAME=PAUSE_state')
         self.exchange_old_position = self.toolhead.get_position()
 
-        x_offset = abs(self.exchange_old_position[0] - self.wipe_tower_x)
-        if x_offset < 10:
-            self.ooze_move_x = self.wipe_tower_x + self.wipe_tower_width
-            if self.ooze_move_x < 0:
-                self.ooze_move_x = self.exchange_old_position[0] - self.wipe_tower_width
-        else:
-            self.ooze_move_x = self.exchange_old_position[0] - self.wipe_tower_width
-            if self.ooze_move_x < 0:
-                self.ooze_move_x = self.wipe_tower_x + self.wipe_tower_width
+        if self.is_ooze_ex_active():
+            th_status = self.toolhead.get_status(self.reactor.monotonic())
+            x_min = float(th_status['axis_minimum'][0])
+            x_max = float(th_status['axis_maximum'][0])
+            cur_x = float(self.exchange_old_position[0])
 
-        self.gcode.run_script_from_command('M204 S' + str(self.wipe_tower_acceleration))
+            x_offset = abs(cur_x - self.wipe_tower_x)
+            if x_offset < 10.0:
+                candidate_x = self.wipe_tower_x + self.wipe_tower_width
+                if candidate_x > x_max or candidate_x < x_min:
+                    candidate_x = cur_x - self.wipe_tower_width
+            else:
+                candidate_x = cur_x - self.wipe_tower_width
+                if candidate_x < x_min or candidate_x > x_max:
+                    candidate_x = self.wipe_tower_x + self.wipe_tower_width
+
+            self.ooze_move_x = max(x_min, min(x_max, candidate_x))
+            if DEBUG_OOZE_EX:
+                self.gcode.respond_info(
+                    "[ROME-DBG-07] Computed ooze_move_x=%.2f from cur_x=%.2f (tower_x=%.2f, width=%.2f, bounds=[%.1f, %.1f])"
+                    % (self.ooze_move_x, cur_x, self.wipe_tower_x, self.wipe_tower_width, x_min, x_max)
+                )
+        else:
+            self.ooze_move_x = float(self.exchange_old_position[0])
+            if DEBUG_OOZE_EX:
+                self.gcode.respond_info(
+                    "[ROME-DBG-08] ooze_ex X-move inactive for this toolchange; unloading/loading stationary at X=%.2f"
+                    % (self.ooze_move_x,)
+                )
+
+        self.save_and_set_wipe_tower_accel()
         self.gcode.run_script_from_command('G92 E0')
         self.gcode.run_script_from_command('G0 E-2 F3600')
         self.gcode.run_script_from_command('M400')
-        
+
     # -----------------------------------------------------------------------------------------------------------------------------
     # Rome Slicer
     # -----------------------------------------------------------------------------------------------------------------------------
 
     def before_change_rome_slicer(self):
-        #self.respond("before_change_rome_slicer")
+        """Save position and apply wipe-tower M204 acceleration for classic slicer-managed toolchange."""
         self.gcode.run_script_from_command('SAVE_GCODE_STATE NAME=PAUSE_state')
         self.exchange_old_position = self.toolhead.get_position()
-        self.gcode.run_script_from_command('M204 S' + str(self.wipe_tower_acceleration))
+        self.save_and_set_wipe_tower_accel()
         
     # -----------------------------------------------------------------------------------------------------------------------------
     # Select Tool
@@ -1025,19 +1251,17 @@ class ROME:
         # load filament into nozzle
         self.gcode.run_script_from_command('G92 E0')
         
-        if self.cmd_origin != "rome" or self.exchange_old_position == None or self.use_ooze_ex == 0:
+        if not self.is_ooze_ex_active():
             self.respond("### ### LOAD_filament_from_parking_position_to_nozzle IF NO OOZE_EX")
-            #self.respond("### ### " + str(self.parking_position_to_nozzle_mm))
             self.gcode.run_script_from_command('G0 E' + str(self.parking_position_to_nozzle_mm) + ' F' + str(self.nozzle_loading_speed_mms * 60))
         else:
             self.respond("*** ### *** ### LOAD_filament_from_parking_position_to_nozzle ELSE WITH OOZE_EX #*#*")
+            self.gcode.run_script_from_command('G90')
             self.gcode.run_script_from_command('G0 E' + str(self.parking_position_to_nozzle_mm / 2) + ' X' + str(self.ooze_move_x) + ' F' + str((self.nozzle_loading_speed_mms + 15) * 60))
             self.gcode.run_script_from_command('G0 E' + str(self.parking_position_to_nozzle_mm / 2) + ' X' + str(self.exchange_old_position[0]) + ' F' + str((self.nozzle_loading_speed_mms + 15) * 60))
-        
-        # self.gcode.run_script_from_command('G4 P1000')
 
-        self.gcode.run_script_from_command('M400') 
-        self.gcode.run_script_from_command('G92 E0') # this was before m400, with pause in front
+        self.gcode.run_script_from_command('M400')
+        self.gcode.run_script_from_command('G92 E0')
 
         # success
         return True
@@ -1047,45 +1271,33 @@ class ROME:
     # -----------------------------------------------------------------------------------------------------------------------------
 
     def unload_filament_from_nozzle_to_parking_position(self):
+        """Retract filament from meltzone into parking zone, streaking across wipe tower if ooze_ex is active."""
         self.respond("unload_filament_from_nozzle_to_parking_position")
 
         # unload filament to parking position
-        if self.cmd_origin != "rome" or self.exchange_old_position == None or self.use_ooze_ex == 0:
-            
-            #self.respond("---UNLOAD_filament_from_nozzle_to_parking_position IF no ooze_ex")
+        if not self.is_ooze_ex_active():
             self.gcode.run_script_from_command('_UNLOAD_FROM_NOZZLE_TO_PARKING_POSITION PAUSE=3000')
         else:
-            #self.respond("---UNLOAD_filament_from_nozzle_to_parking_position ELSE with ooze_ex")
-            
-            #self.extruder_set_temperature(temp - 5 , True)
-            
-            
-            if self.ooze_move_x < 0:
-                #self.respond("x<0, correct to X=0")
-                self.ooze_move_x = 0
-
             self.gcode.run_script_from_command('_UNLOAD_FROM_NOZZLE_TO_PARKING_POSITION PAUSE=1')
+            self.gcode.run_script_from_command('G90')
             self.gcode.run_script_from_command('G0 X' + str(self.ooze_move_x) + ' F1000')
         # success
-        
-        #self.respond("eof")
         return True
 
     def unload_filament_from_parking_position_to_toolhead_sensor(self):
+        """Retract filament from parking zone back to toolhead sensor, returning to exchange X if ooze_ex is active."""
         self.respond("unload_filament_from_parking_position_to_toolhead_sensor")
 
         # unload filament to toolhead sensor
         self.gcode.run_script_from_command('G92 E0')
         self.gcode.run_script_from_command('M400')
-        
-        if self.cmd_origin != "rome" or self.exchange_old_position == None or self.use_ooze_ex == 0:
-            #self.respond("---unload_filament_from_parking_position_to_toolhead_sensor IF")
+
+        if not self.is_ooze_ex_active():
             self.gcode.run_script_from_command('G0 E-' + str(self.extruder_gear_to_parking_position_mm + self.toolhead_sensor_to_extruder_gear_mm) + ' F' + str(self.filament_parking_speed_mms * 60))
-        
         else:
-            #self.respond("---unload_filament_from_parking_position_to_toolhead_sensor ELSE")
+            self.gcode.run_script_from_command('G90')
             self.gcode.run_script_from_command('G0 E-' + str(self.extruder_gear_to_parking_position_mm + self.toolhead_sensor_to_extruder_gear_mm) + ' X' + str(self.exchange_old_position[0]) + ' F' + str(self.filament_parking_speed_mms * 60))
-          
+
         self.gcode.run_script_from_command('M400')
 
         # success

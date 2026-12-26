@@ -35,6 +35,7 @@ PRINTER_CUSTOM_FILES=(
     "custombeacon.cfg"
     "buttons.cfg"
     "rome.cfg"
+    "crowsnest.conf"
 )
 
 function get_ratos_version {
@@ -62,10 +63,19 @@ function get_ratos_version {
     ROME_SENSORS_DIR="${KLIPPER_CONFIG_DIR}/rome/sensors"
 }
 
+function run_sudo {
+    # Never hang waiting for a password when executed non-interactively (e.g. Moonraker update_manager).
+    if [ -t 0 ]; then
+        sudo "$@"
+    else
+        sudo -n "$@"
+    fi
+}
+
 function stop_klipper {
-    if [ "$(sudo systemctl list-units --full -all -t service --no-legend | grep -F "klipper.service")" ]; then
+    if systemctl list-units --full -all -t service --no-legend 2>/dev/null | grep -Fq "klipper.service"; then
         echo "Klipper service found! Stopping during Install."
-        sudo systemctl stop klipper
+        run_sudo systemctl stop klipper
     else
         echo "Klipper service not found, please install Klipper first"
         exit 1
@@ -74,7 +84,14 @@ function stop_klipper {
 
 function start_klipper {
     echo "Restarting Klipper service!"
-    sudo systemctl restart klipper
+    run_sudo systemctl restart klipper
+    if systemctl list-units --full -all -t service --no-legend 2>/dev/null | grep -Fq "crowsnest.service"; then
+        if sudo -n systemctl restart crowsnest 2>/dev/null; then
+            echo "Restarted Crowsnest service!"
+        else
+            echo "Skipping automatic Crowsnest restart (passwordless sudo not configured for crowsnest.service)."
+        fi
+    fi
 }
 
 function backup_file_once {
