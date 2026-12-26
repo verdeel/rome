@@ -15,7 +15,7 @@ Before replacing any local non-symlink file in `~/printer_data/config/` (or `~/p
 | :--- | :--- | :--- | :--- |
 | `klipper_extra/rome.py` | `klipper/klippy/extras/rome.py` | `ln -sf` symlink | Klipper `[rome]` Python extra module |
 | `printer_custom/customconfig.cfg` | `printer_data/config/customconfig.cfg` | `ln -sf` (backup once) | RatOS vars, Z-remap, dryer, forked `START_PRINT`/`_START_PRINT_BED_MESH` |
-| `printer_custom/custommacros.cfg` | `printer_data/config/custommacros.cfg` | `ln -sf` (backup once) | `SET_PA`, `DUMP_VARIABLES`, shadowed unload macro, `TIP_FORMING` |
+| `printer_custom/custommacros.cfg` | `printer_data/config/custommacros.cfg` | `ln -sf` (backup once) | `SET_PA` (baseline + filament PA sync), `DUMP_VARIABLES`, `TIP_FORMING` |
 | `printer_custom/customutils.cfg` | `printer_data/config/customutils.cfg` | `ln -sf` (backup once) | `_USER_START_PRINT*`, chamber hooks, `DRYING`, `gradual_cooldown` |
 | `printer_custom/custombeacon.cfg` | `printer_data/config/custombeacon.cfg` | `ln -sf` (backup once) | Beacon scan/profile helpers, `ASA/PLA_PREHEAT`, heatsoak toggles |
 | `printer_custom/buttons.cfg` | `printer_data/config/buttons.cfg` | `ln -sf` (backup once) | Physical `gcode_button` on `!PG15` (`RESUME` when paused, `DRYING` when idle) |
@@ -48,9 +48,9 @@ printer.cfg
 │   ├── RatOS/shell-macros.cfg
 │   ├── RatOS/printers/v-core-3/{v-core-3,macros,400}.cfg
 │   └── RatOS/z-probe/beacon.cfg
-├── customconfig.cfg                              # RatOS vars, Z-stepper remapping, dryer, forked START_PRINT/_START_PRINT_BED_MESH
-│   ├── custommacros.cfg                          # SET_PA, DUMP_VARIABLES, _UNLOAD_FROM_NOZZLE_TO_PARKING_POSITION (shadowed), TIP_FORMING
-│   ├── customutils.cfg                           # _USER_START_PRINT*, _START_PRINT_BEFORE_HEATING_BED, _START_PRINT_HEAT_CHAMBER, DRYING, gradual_cooldown
+├── customconfig.cfg                              # RatOS vars (default Contact_110_50_C), Z-stepper remapping, dryer, forked START_PRINT/_START_PRINT_BED_MESH
+│   ├── custommacros.cfg                          # SET_PA, DUMP_VARIABLES, TIP_FORMING (shadowed unload macro commented out)
+│   ├── customutils.cfg                           # _USER_START_PRINT*, _START_PRINT_BEFORE_HEATING_BED, _START_PRINT_HEAT_CHAMBER, DRYING, gradual_cooldown, _pi_cooling_watchdog
 │   ├── buttons.cfg                               # Physical button on !PG15
 │   └── rome.cfg                                  # Local ROME overrides (F1/F2/toolhead sensors, silenced hooks, active unload macro, [rome] distances)
 │       ├── rome/extruder_feeder.cfg              # (rome/mmu_splitter.cfg & hotends/* commented out)
@@ -66,7 +66,7 @@ printer.cfg
 
 * **Orphaned / unincluded in `rc3_snapshot_ref/config/`:** `customhooks.cfg`, `mainsail.cfg`, `timelapse.cfg`.
 * **Key Override Precedence (Last Writer Wins):**
-  * `_UNLOAD_FROM_NOZZLE_TO_PARKING_POSITION`: `custommacros.cfg` -> `rapido_uhf.cfg` -> **`rome.cfg` (active: `E-25 / E20 / E-35`)**.
+  * `_UNLOAD_FROM_NOZZLE_TO_PARKING_POSITION`: `rapido_uhf.cfg` -> **`rome.cfg` (active: `E-25 / E20 / E-35`; duplicate in `custommacros.cfg` commented out)**.
   * `toolhead_filament_sensor.switch_pin`: `sensors/toolhead.cfg` (`^!PE14`) -> **`rome.cfg` (active: `^!PG14`)**.
   * `[extruder]` / `[tmc2209 extruder]`: `RatOS.cfg` (`200 mm`, `0.707 A`) -> `rome/extruder/base.cfg` + `orbiter_1004.cfg` (`1500 mm`, `0.85 A`) -> **`customconfig.cfg` (active: `2000 mm`, `0.8 A`, `max_temp: 300` inherited from `rome/extruder/base.cfg`)**.
   * `[rome]` config: `base/config.cfg` -> `extruder_feeder.cfg` (`tool_count: 4`, `rome_setup: 0`) -> `rapido_uhf.cfg` -> **`rome.cfg` (active: `wipe_tower_acceleration: 10000`, speeds `5/80/80 mm/s`, distances `15/15/1410/40/35 mm`)**.
@@ -174,15 +174,15 @@ Tags: **`ROME-Only`** (used strictly by ROME), **`Shared`** (crosses ROME and pr
 | `ROME_LOAD_TOOL`, `ROME_UNLOAD_TOOL`, `ROME_UNLOAD_ALL`, `ROME_SELECT_TOOL`, `ROME_EJECT_TOOL`, `PAUSE_ROME`, `RESUME_ROME`, `LOAD_ALL_FILAMENTS`, `SET_INFINITE_SPOOL` | `ROME-Only` | `rome/base/macros.cfg` | Mainsail UI; `ROME_LOAD_TOOL` also called by `custommacros.cfg` (`TIP_FORMING`) |
 | `_SELECT_EXTRUDER`, `_EXTRUDER_SELECTED`, `_CONTINUE_PRINTING` | `ROME-Only` | `rome/base/macros.cfg` -> overridden (silenced) in `rome.cfg` | `rome.py` (`load_tool`, `after_change`) |
 | `_EXTRUDER_ERROR` | `ROME-Only` | `rome/base/macros.cfg`, `printer_custom/rome.cfg` (active unwrapped `RESPOND TYPE=error`) | `rome.py` (`cmd_LOAD_TOOL`, `change_tool`, `filament_insert`, `filament_runout`) |
-| `_UNLOAD_FROM_NOZZLE_TO_PARKING_POSITION` | `ROME-Only` | `custommacros.cfg` (shadowed) -> `rapido_uhf.cfg` -> `rome.cfg` (active) | `rome.py` (`unload_filament_from_nozzle_to_parking_position`) |
+| `_UNLOAD_FROM_NOZZLE_TO_PARKING_POSITION` | `ROME-Only` | `rapido_uhf.cfg` -> `rome.cfg` (active; `custommacros.cfg` duplicate commented out) | `rome.py` (`unload_filament_from_nozzle_to_parking_position`) |
 | `_PAUSE_ROME`, `_RESUME_ROME` | `Shared` | `rome/base/macros.cfg` | `rome.py` (`pause_rome`, `resume_rome`), UI `PAUSE_ROME`/`RESUME_ROME`; delegates to RatOS `PAUSE` / `RESUME` |
 | `_AUTOLOAD_RESUME_AFTER_INSERT`, `_INFINITE_RESUME_AFTER_SWAP` | `Shared` | `rome/base/macros.cfg` | `rome.py` (`cmd_F_INSERT`, `cmd_F_RUNOUT`); calls RatOS `RESUME` |
 | `_START_PRINT_AFTER_HEATING_EXTRUDER` | `Shared` | `RatOS/macros.cfg` -> **overridden by `rome/base/macros.cfg`** | `customconfig.cfg` (`START_PRINT`); reads `RatOS.nozzle_priming`, `RatOS.skew_profile`; calls `LOAD_TOOL`, `PRIME_LINE`, `PRIME_BLOB`, `SKEW_PROFILE` |
-| `_USER_START_PRINT` | `Shared` | `printer_custom/customutils.cfg` | `START_PRINT`; sets `RatOS.relative_extrusion="True"`, calls `ROME_INIT_PRINT { rawparams }`, sets `caselight=0.50`, cancels `gradual_cooldown` |
-| `_USER_START_PRINT_AFTER_HEATING_EXTRUDER` | `Shared` | `customutils.cfg` | `START_PRINT`; calls `rome.py` `LOAD_TOOL TOOL={initial_tool+1} TEMP={extruder_temp}` |
-| `[delayed_gcode gradual_cooldown]` / `DELAYED_COOLDOWN` / `stop_gradual` | `Shared` | `customutils.cfg` | **Started by `rome.py` (`cmd_ROME_END_PRINT`)** & `DELAYED_COOLDOWN`; cancelled by `_USER_START_PRINT`, `DRYING`, `ASA_PREHEAT`, `PLA_PREHEAT`, `stop_gradual` |
-| `SET_PA` | `Shared` | `custommacros.cfg` | Slicer/user; applies PA to `extruder` + `rome_extruder_1..4` |
-| `TIP_FORMING` | `Shared` | `custommacros.cfg` | User/manual; calls `ROME_LOAD_TOOL`, `UNLOAD_TOOL`, `MAYBE_HOME`, heats bed/chamber/extruder |
+| `_USER_START_PRINT` | `Shared` | `printer_custom/customutils.cfg` | `START_PRINT`; cancels `gradual_cooldown`, sets `caselight=0.50`, calls `SET_PA` (`0.03`/`0.04` baseline), sets `RatOS.relative_extrusion="True"`, calls `ROME_INIT_PRINT { rawparams }` |
+| `_USER_START_PRINT_AFTER_HEATING_EXTRUDER` | `Shared` | `printer_custom/customutils.cfg` | `START_PRINT`; parses `INITIAL_TOOL` or `TOOL` (`0..3` -> `1..4`) and single/comma-separated `EXTRUDER_TEMP`, guards missing/negative tool, calls `rome.py` `LOAD_TOOL` |
+| `[delayed_gcode gradual_cooldown]` / `DELAYED_COOLDOWN` / `stop_gradual` | `Shared` | `printer_custom/customutils.cfg` | **Started by `rome.py` (`cmd_ROME_END_PRINT`)** & `DELAYED_COOLDOWN` (steps down bed & active chamber smoothly); cancelled by `_USER_START_PRINT`, `DRYING`, `TURN_OFF_HEATERS_CUSTOM`, `ASA_PREHEAT`, `PLA_PREHEAT`, `stop_gradual` |
+| `SET_PA` | `Shared` | `printer_custom/custommacros.cfg` | `_USER_START_PRINT` (print-start baseline reset) & slicer filament start G-code/UI; applies PA (`0.03` / `0.04` defaults, clamped) across `extruder` + `rome_extruder_1..4` |
+| `TIP_FORMING` | `Shared` | `printer_custom/custommacros.cfg` | User/manual calibration; heats bed/chamber/extruder, calls `ROME_LOAD_TOOL` & `UNLOAD_TOOL` (`TOOL`/`TEMP` parameterized) |
 | `my_gcode_button_high` (`!PG15`) | `Shared` | `printer_custom/buttons.cfg` | Physical button; calls `RESUME` (only if `paused`), `DRYING` (only if `standby`/`complete`/`cancelled`), ignored otherwise |
 | `START_PRINT`, `_START_PRINT_BED_MESH` | `Shared` | `RatOS/macros.cfg` -> **forked in `customconfig.cfg`** | Slicer start G-code; invokes all `_USER_START_PRINT*` and `_START_PRINT_*` hooks |
 | `RatOS.relative_extrusion`, `nozzle_priming`, `skew_profile`, `custom_initial_tool` | `Shared` | `printer.cfg`, `customconfig.cfg` | Read/written by `rome/base/macros.cfg`, `customutils.cfg`, `START_PRINT` |
@@ -198,14 +198,9 @@ Tags: **`ROME-Only`** (used strictly by ROME), **`Shared`** (crosses ROME and pr
 
 Kept strictly separate so RC3 fixes do not break the running printer prior to a RatOS 2.1.0 upgrade.
 
-### A. Active Bugs (Current RC3 Setup — Batch 2 Remaining)
-1. **`customutils.cfg` unexpanded slicer tokens** (`M-02`, `customutils.cfg` L25–L26): `_USER_START_PRINT_BEFORE_HOMING` passes literal `TARGET=[first_layer_bed_temperature]` and `TARGET=[chamber_temp]` to `SET_HEATER_TEMPERATURE`.
-2. **`customutils.cfg` `TOOL` / `EXTRUDER_TEMP` parsing** (`M-03`, `customutils.cfg` L70–L77): Defaults `TOOL` to `-2` (`LOAD_TOOL TOOL=-1` rejected) instead of falling back to `INITIAL_TOOL`; `|int` on comma-separated `EXTRUDER_TEMP` returns `0`.
-3. **`customutils.cfg` `_USER_START_PRINT_AFTER_HEATING_BED` soak reset & chamber wait** (`M-04`, `customutils.cfg` L40–L61): Resets `bed_heat_soak_time = 1200` on every print and skips wait when `chamber_temp <= 45`.
-4. **`customutils.cfg` helper syntax bugs** (`M-05`, `customutils.cfg` L86, L119, L140–L144, L162, L176–L183): `HEAT_AND_WAIT` literal echo, `TEMPERATURE_WAIT SENSOR=chamber` missing `"heater_generic "` prefix, `TURN_OFF_HEATERS_CUSTOM`, undefined `M81`, and `gradual_cooldown` chamber step-down.
-5. **`custombeacon.cfg` & `customconfig.cfg` Beacon profile/syntax bugs** (`M-06`, `M-07`): `SETBEACON_PLA` typo `'Contact_050_30_C'` (saved mesh is `Contact_50_30_C`), missing outer double quotes around `VALUE="'...'"`, missing space before `MAXIMUM=`, Jinja read-after-write echo, and non-existent default `"Contact"` profile.
-6. **`custommacros.cfg` shadowed unload & `TIP_FORMING` bugs** (`M-08`): `_UNLOAD_FROM_NOZZLE_TO_PARKING_POSITION` shadowed by `rome.cfg`; `TIP_FORMING` unguarded `G0 E-80`, hardcoded `TEMP=250`, and post-unload `G0 E65`.
-7. **Boot-time PA fallback** (`M-09`): `[extruder]` boots at `pressure_advance: 0.03` while `rome_extruder_1..4` boot at `0.0` if slicer filament G-code omits `SET_PA` (see `rome/audit_results.md` for full status).
+### A. Active Bugs (Current RC3 Setup)
+* **None — All RC3 Audit Tickets Closed (`S-01`..`S-08`, `M-01`..`M-09`, `R-01`..`R-09`, `SYS-01`..`SYS-03`).**
+  See `rome/audit_results.md` for the per-ticket resolution log and intentional hardware/design notes.
 
 ### B. RatOS 2.1.0 Migration Backlog (Deferred Until Upgrade)
 1. **Eliminate `_START_PRINT_AFTER_HEATING_EXTRUDER` override in `rome/base/macros.cfg`**: Legacy RatOS v1 override drops `X0/X1/Y0/Y1/INITIAL_TOOLHEAD/BOTH_TOOLHEADS/IDEX_MODE` from `PRIME_BLOB`/`PRIME_LINE`, breaking RatOS 2.1.0 adaptive priming and Beacon Contact prime probing.
