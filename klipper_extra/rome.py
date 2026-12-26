@@ -199,6 +199,13 @@ class ROME:
                 if DEBUG_STATE:
                     self.gcode.respond_info("[ROME-DBG-04] Wrapped CANCEL_PRINT with ROME state reset hook")
 
+        if self.printer.lookup_object("gcode_macro ROME_BOWDEN_TEST", None) is None:
+            self.gcode.register_command(
+                "ROME_BOWDEN_TEST",
+                self.cmd_ROME_BOWDEN_TEST,
+                desc="Cold-test ROME feeder bowden travel to toolhead_filament_sensor and re-park at hub",
+            )
+
         if self._orig_resume_handler is None:
             prev_resume_desc = self.gcode.gcode_help.get('RESUME', 'Resume the current print')
             orig_resume = self.gcode.register_command('RESUME', None)
@@ -279,7 +286,7 @@ class ROME:
         attempt to push high-temp polymers (e.g. 265 C ASA/PC) at 225 C / 195 C.
         Expected machine state: Any (idle, printing, or paused).
         Parameters: default_temp (float fallback temperature in C).
-        Side effects: Emits [ROME-DBG-26] when paused temperature override raises target."""
+        Side effects: Emits ROME-DBG-26 when paused temperature override raises target."""
         resolved = float(default_temp)
         if self.Paused and self.saved_pause_extruder_temp > 0.0:
             if float(self.saved_pause_extruder_temp) > resolved:
@@ -358,7 +365,7 @@ class ROME:
             self.disable_toolhead_filament_sensor()
 
         if DEBUG_STATE and was_rome_paused:
-            self.gcode.respond_info("[ROME-DBG-19] Cleared ROME pause state prior to RatOS RESUME")
+            self.gcode.respond_info("[ROME-DBG-24] Cleared ROME pause state prior to RatOS RESUME")
 
         if self._orig_resume_handler is not None:
             self._orig_resume_handler(param)
@@ -685,6 +692,7 @@ class ROME:
         self.gcode.register_command('ROME_SET_WIPE_TOWER', self.cmd_ROME_SET_WIPE_TOWER, desc=("Configure wipe-tower coordinates for ooze_ex"))
         self.gcode.register_command('ROME_RESUME', self.cmd_ROME_RESUME, desc=("Clear ROME pause state and resume print via RatOS RESUME"))
         self.gcode.register_command('ROME_STATUS', self.cmd_ROME_STATUS, desc=("Display current ROME internal state and sensor status"))
+        self.gcode.register_command('_ROME_BOWDEN_TEST', self.cmd_ROME_BOWDEN_TEST, desc=("Cold-test ROME feeder bowden travel to toolhead_filament_sensor and re-park at hub"))
 
     def cmd_SELECT_TOOL(self, param):
         """G-code SELECT_TOOL: sync specified feeder (1..tool_count), 0 (unselect all), or -1 (all, requires ALL=1)."""
@@ -708,7 +716,8 @@ class ROME:
             return
         temp = param.get_int('TEMP', -1, minval=-1, maxval=int(self.heater.max_temp))
 
-        self.respond("Load: " + str(tool))
+        if DEBUG_LOAD:
+            self.respond("Load: " + str(tool))
 
         # load tool
         if not self.load_tool(tool, temp, True):
@@ -741,7 +750,8 @@ class ROME:
                 )
 
         if self.toolhead_filament_sensor_triggered():
-            self.respond("Something is in there...")
+            if DEBUG_LOAD:
+                self.respond("Something is in there...")
             if not self.unload_tool(-1, False):
                 self.report_error("UNLOAD_TOOL failed to clear toolhead filament sensor.")
 
@@ -902,8 +912,124 @@ class ROME:
             % (self.wipe_tower_acceleration, self.prev_max_accel, self.exchange_old_position),
             "filament_cache=%s | toolhead_sensor=%s | feeders=[%s]"
             % (self.Filament_Cache, th_trig, ", ".join(f_states)),
+            "debug_flags=(state=%s, accel=%s, ooze_ex=%s, load=%s, sync=%s, runout=%s)"
+            % (DEBUG_STATE, DEBUG_ACCEL, DEBUG_OOZE_EX, DEBUG_LOAD, DEBUG_SYNC, DEBUG_RUNOUT),
         ]
         self.gcode.respond_info("\n".join(lines))
+
+    def cmd_ROME_BOWDEN_TEST(self, param):
+        """G-code ROME_BOWDEN_TEST [FEEDER=0..4] [MAX_DIST=35.0] [STEP_MM=2.0] [PARK_MM=15.0] [FORCE=0]:
+        Cold-test parked ROME feeder travel to `toolhead_filament_sensor` via `FORCE_MOVE` on
+        `extruder_stepper rome_extruder_<N>` without heating the hotend or spinning toolhead gears,
+        reporting distance-to-trigger and travel margin, then re-parking cleanly at `-PARK_MM`.
+        Expected machine state: Printer idle (`standby`/`complete`/`cancelled`), `toolhead_filament_sensor` empty.
+        Side effects: Temporarily unsyncs rear feeders, jogs selected `rome_extruder_<N>` steppers, and re-parks."""
+        state = self.get_print_state()
+        if state in ("printing", "paused"):
+            self.report_error("ROME_BOWDEN_TEST cannot run while print state is '%s'." % (state,))
+            raise param.error("Printer is busy ('%s')." % (state,))
+
+        if self.toolhead_filament_sensor_triggered():
+            self.report_error(
+                "ROME_BOWDEN_TEST requires an empty toolhead_filament_sensor before testing. Run ROME_UNLOAD_ALL first."
+            )
+            raise param.error("toolhead_filament_sensor is currently triggered.")
+
+        feeder = param.get_int("FEEDER", 0, minval=0, maxval=self.tool_count)
+        max_dist = param.get_float("MAX_DIST", 35.0, minval=10.0, maxval=80.0)
+        step_mm = param.get_float("STEP_MM", 2.0, minval=0.5, maxval=10.0)
+        park_mm = param.get_float("PARK_MM", float(self.toolhead_sensor_to_bowden_cache_mm), minval=5.0, maxval=80.0)
+        force = param.get_int("FORCE", 0) != 0
+
+        targets = list(range(1, self.tool_count + 1)) if feeder == 0 else [feeder]
+        prev_selected = self.Selected_Filament
+
+        if DEBUG_LOAD:
+            self.gcode.respond_info(
+                "[ROME-DBG-29] Starting ROME_BOWDEN_TEST (targets=%s, max_dist=%.1fmm, step=%.1fmm, park=%.1fmm)"
+                % (targets, max_dist, step_mm, park_mm)
+            )
+
+        self.select_tool(0)
+        results = []
+        aborted_jam = False
+
+        try:
+            for f_idx in targets:
+                has_fil = self.feeder_filament_present(f_idx)
+                if not has_fil and not force:
+                    results.append("  Feeder %d: SKIPPED (feeder_%d_filament_sensor is empty; pass FORCE=1 to override)" % (f_idx, f_idx))
+                    continue
+
+                stepper_id = '"extruder_stepper rome_extruder_%d"' % (f_idx,)
+                advanced = 0.0
+                triggered_at = None
+
+                while advanced + 1e-6 < max_dist:
+                    chunk = min(step_mm, max_dist - advanced)
+                    self.gcode.run_script_from_command(
+                        "FORCE_MOVE STEPPER=%s DISTANCE=%.3f VELOCITY=25 ACCEL=500\nM400"
+                        % (stepper_id, chunk)
+                    )
+                    advanced += chunk
+                    if self.toolhead_filament_sensor_triggered():
+                        triggered_at = advanced
+                        break
+
+                if triggered_at is None:
+                    # Did not reach switch within budget; retract exact advanced distance so path stays clear
+                    if advanced > 0.0:
+                        self.gcode.run_script_from_command(
+                            "FORCE_MOVE STEPPER=%s DISTANCE=-%.3f VELOCITY=25 ACCEL=500\nM400"
+                            % (stepper_id, advanced)
+                        )
+                    results.append(
+                        "  Feeder %d: FAIL (did not trigger toolhead_filament_sensor within %.1f mm; retracted %.1f mm)"
+                        % (f_idx, max_dist, advanced)
+                    )
+                    continue
+
+                # Step back in 1 mm increments to locate exact switch release edge (0.0 mm reference)
+                clear_back = 0.0
+                max_clear_steps = int(max(15.0, triggered_at + 10.0))
+                for _ in range(max_clear_steps):
+                    if not self.toolhead_filament_sensor_triggered():
+                        break
+                    self.gcode.run_script_from_command(
+                        "FORCE_MOVE STEPPER=%s DISTANCE=-1.000 VELOCITY=15 ACCEL=500\nM400"
+                        % (stepper_id,)
+                    )
+                    clear_back += 1.0
+
+                if self.toolhead_filament_sensor_triggered():
+                    self.report_error(
+                        "ROME_BOWDEN_TEST: Feeder %d failed to clear toolhead_filament_sensor after %.1f mm retract! Aborting remaining feeders."
+                        % (f_idx, clear_back)
+                    )
+                    results.append("  Feeder %d: JAM/STUCK (sensor stayed triggered after %.1f mm retract!)" % (f_idx, clear_back))
+                    aborted_jam = True
+                    break
+
+                # Retract exact park_mm back into 4-into-1 hub parking
+                self.gcode.run_script_from_command(
+                    "FORCE_MOVE STEPPER=%s DISTANCE=-%.3f VELOCITY=25 ACCEL=500\nM400"
+                    % (stepper_id, park_mm)
+                )
+                margin = max_dist - triggered_at
+                results.append(
+                    "  Feeder %d: PASS (triggered at +%.1f mm | margin=%.1f mm of %.1f mm | re-parked -%.1f mm above sensor)"
+                    % (f_idx, triggered_at, margin, max_dist, park_mm)
+                )
+        finally:
+            if not aborted_jam:
+                if 1 <= prev_selected <= self.tool_count:
+                    self.select_tool(prev_selected)
+                else:
+                    self.select_tool(0)
+                    self.Selected_Filament = -1
+
+        header = "=== ROME_BOWDEN_TEST (cold bowden -> toolhead_filament_sensor check) ==="
+        self.gcode.respond_info("\n".join([header] + results))
 
     ##########################################################################
     ####################################################################################################
@@ -997,7 +1123,8 @@ class ROME:
             unload_temp = self._resolve_active_extrude_temp(self.heater.min_extrude_temp + 25)
             cur_target = float(getattr(self.heater, 'target_temp', 0.0) or 0.0) if self.heater is not None else 0.0
             if not self.extruder_can_extrude() or (self.Paused and self.saved_pause_extruder_temp > 0.0 and cur_target < unload_temp):
-                self.respond("Hotend too cold!")
+                if DEBUG_LOAD:
+                    self.respond("Hotend too cold!")
                 self.extruder_set_temperature(unload_temp, True)
 
         if self.toolhead_filament_sensor_triggered():
@@ -1107,12 +1234,14 @@ class ROME:
 
     def can_home(self):
         """Ensure hotend is at extrusion temp and toolhead sensor is clear before marking ROME homed."""
-        self.respond("***** CAN_HOME START")
+        if DEBUG_STATE:
+            self.respond("***** CAN_HOME START")
 
         # check hotend temperature
         if not self.extruder_can_extrude():
             home_temp = self._resolve_active_extrude_temp(self.heater.min_extrude_temp + 30)
-            self.respond("Preheat Nozzle to " + str(home_temp))
+            if DEBUG_LOAD:
+                self.respond("Preheat Nozzle to " + str(home_temp))
             self.extruder_set_temperature(home_temp, True)
 
         # check extruder
@@ -1163,7 +1292,8 @@ class ROME:
     def home_extruder_filament(self, filament):
         if not self.validate_tool_index(filament, context="home_extruder_filament"):
             return False
-        self.respond("home_extruder_filament " + str(filament))
+        if DEBUG_LOAD:
+            self.respond("home_extruder_filament " + str(filament))
         # select tool
         self.select_tool(filament)
 
@@ -1218,7 +1348,8 @@ class ROME:
                 return False
 
         prev_selected = self.Selected_Filament
-        self.respond("Filament inserted on feeder " + str(tool) + "...")
+        if DEBUG_LOAD:
+            self.respond("Filament inserted on feeder " + str(tool) + "...")
 
         # Klipper's PrinterExtruder still enforces min_extrude_temp on G0 E moves even while its
         # main stepper is detached from MOTION_QUEUE. Preserve paused print temperature (C-01).
@@ -1226,7 +1357,8 @@ class ROME:
         cur_target = float(getattr(self.heater, 'target_temp', 0.0) or 0.0) if self.heater is not None else 0.0
         min_ext = float(getattr(self.heater, 'min_extrude_temp', 170.0)) if self.heater is not None else 170.0
         if not self.extruder_can_extrude() or cur_target < min_ext or (self.Paused and self.saved_pause_extruder_temp > 0.0 and cur_target < insert_temp):
-            self.respond("Heating up nozzle to " + str(insert_temp))
+            if DEBUG_LOAD:
+                self.respond("Heating up nozzle to " + str(insert_temp))
             self.extruder_set_temperature(insert_temp, True)
 
         self.select_tool(tool)
@@ -1271,13 +1403,15 @@ class ROME:
         if not self.validate_tool_index(tool, context="eject_filament"):
             return False
 
-        self.respond("Ejecting filament " + str(tool))
+        if DEBUG_LOAD:
+            self.respond("Ejecting filament " + str(tool))
 
         eject_temp = self._resolve_active_extrude_temp(225.0)
         cur_target = float(getattr(self.heater, 'target_temp', 0.0) or 0.0) if self.heater is not None else 0.0
         if not self.extruder_can_extrude() or (self.Paused and self.saved_pause_extruder_temp > 0.0 and cur_target < eject_temp):
-            self.respond("Hotend too cold!")
-            self.respond("Heating up nozzle to " + str(eject_temp))
+            if DEBUG_LOAD:
+                self.respond("Hotend too cold!")
+                self.respond("Heating up nozzle to " + str(eject_temp))
             self.extruder_set_temperature(eject_temp, True)
 
         self.select_tool(tool)
@@ -1391,14 +1525,16 @@ class ROME:
     exchange_old_position = None
 
     def change_tool(self, tool):
-        """Execute a slicer toolchange (0-indexed tool -> 1-indexed feeder), preserving print M204."""
-        self.respond("&&&&&&& change_tool : " + str(tool + 1))
+        """Execute a slicer toolchange (0-indexed tool -> 1-indexed feeder), preserving print M204 and M220."""
+        if DEBUG_LOAD:
+            self.respond("&&&&&&& change_tool : " + str(tool + 1))
         self.cmd_origin = "rome"
 
         # change tool
         self.before_change()
 
-        self.respond("PRE LOAD_TOOL")
+        if DEBUG_LOAD:
+            self.respond("PRE LOAD_TOOL")
 
         if not self.load_tool(tool + 1, -1, self.use_filament_caching):
             self._restore_toolchange_gcode_state()
@@ -1410,12 +1546,14 @@ class ROME:
         self.after_change()
 
         self.Filament_Changes = self.Filament_Changes + 1
-        self.respond("&&&&&&& Change_tool done: " + str(tool + 1))
+        if DEBUG_LOAD:
+            self.respond("&&&&&&& Change_tool done: " + str(tool + 1))
         # success
         return True
 
     def load_tool(self, tool, temp, cache):
-        self.respond("LOAD_TOOL (S): " + str(tool))
+        if DEBUG_LOAD:
+            self.respond("LOAD_TOOL (S): " + str(tool))
         #self.respond('mode: ' + self.cmd_origin)    
         #self.respond("Temperature: " + str(temp))
    
@@ -1520,7 +1658,8 @@ class ROME:
                 return False
             
         else:
-            self.respond("...LOAD FILAMENT AUTOMATIC...")
+            if DEBUG_LOAD:
+                self.respond("...LOAD FILAMENT AUTOMATIC...")
             #self.respond('mode: ' + self.cmd_origin) 
             #load automatic filament
             if not self.load_filament_from_reverse_bowden_to_toolhead_sensor():
@@ -1547,7 +1686,8 @@ class ROME:
         loaded_target = float(temp) if temp > 0 else (float(getattr(self.heater, 'target_temp', 0.0) or 0.0) if self.heater is not None else 0.0)
         self._persist_last_loaded_temp(loaded_target, reason="load_tool_F%d" % (tool,))
 
-        self.respond("Tool " + str(tool) + " loaded")
+        if DEBUG_LOAD:
+            self.respond("Tool " + str(tool) + " loaded")
 
         # send notification
         self.gcode.run_script_from_command('_EXTRUDER_SELECTED EXTRUDER=' + str(tool))
@@ -1580,7 +1720,8 @@ class ROME:
 
     def unload_tool(self, new_filament, cache):
         """Unload active filament from hotend and toolhead sensor."""
-        self.respond("UNLOAD_TOOL (new fil): " + str(new_filament))
+        if DEBUG_LOAD:
+            self.respond("UNLOAD_TOOL (new fil): " + str(new_filament))
 
         if self.Selected_Filament in (-1, 0):
             return self.unload_all(temp=-1)
@@ -1595,7 +1736,8 @@ class ROME:
             #self.respond('mode: ' + self.cmd_origin)    
             
             if self.mode != "slicer":
-                self.respond("unload tool not slicer!")
+                if DEBUG_LOAD:
+                    self.respond("unload tool not slicer!")
                 if not self.unload_filament_from_nozzle_to_parking_position():
                     self.respond("unload_filament_from_nozzle_to_parking_position false")
                     return False
@@ -1705,9 +1847,11 @@ class ROME:
     def select_tool(self, tool=-1):
         """Unsync all configured feeders and sync target feeder (1..tool_count), 0 (none), or -1 (all)."""
         if tool == 0:
-            self.respond("*** Unselecting tools")
+            if DEBUG_SYNC:
+                self.respond("*** Unselecting tools")
         elif tool == -1:
-            self.respond("*** Selecting all tools")
+            if DEBUG_SYNC:
+                self.respond("*** Selecting all tools")
         elif tool > self.tool_count:
             # Manual filament (>tool_count): keep all rear feeders unsynced while recording selection.
             self.unselect_tool()
@@ -1742,7 +1886,8 @@ class ROME:
     # Load Filament
     # -----------------------------------------------------------------------------------------------------------------------------
     def load_filament_from_reverse_bowden_to_toolhead_sensor(self, exact_positioning=True):
-        self.respond("load_filament_from_reverse_bowden_to_toolhead_sensor")
+        if DEBUG_LOAD:
+            self.respond("load_filament_from_reverse_bowden_to_toolhead_sensor")
 
         # set load distance
         load_distance = self.toolhead_sensor_to_bowden_cache_mm
@@ -1753,7 +1898,8 @@ class ROME:
             if self.tool_count > 2:
                 if self.is_filament_cached(self.Selected_Filament):
                     is_cached = False
-                    self.respond("Filament " + str(self.Selected_Filament) + " is cached!")
+                    if DEBUG_LOAD:
+                        self.respond("Filament " + str(self.Selected_Filament) + " is cached!")
                     load_distance = self.toolhead_sensor_to_bowden_cache_mm
                 else:
                     demanded_filament = self.Selected_Filament
@@ -1808,10 +1954,12 @@ class ROME:
         return True
 
     def load_filament_from_toolhead_sensor_to_parking_position(self):
-        self.respond("load_filament_from_toolhead_sensor_to_parking_position")
+        if DEBUG_LOAD:
+            self.respond("load_filament_from_toolhead_sensor_to_parking_position")
         # move filament to parking position
         self.gcode.run_script_from_command('G92 E0')
-        self.respond("MOVING : move filament to parking position ")
+        if DEBUG_LOAD:
+            self.respond("MOVING : move filament to parking position ")
         #self.respond("### " + str(self.toolhead_sensor_to_extruder_gear_mm + self.extruder_gear_to_parking_position_mm))
         #self.respond("### " + str(self.toolhead_sensor_to_extruder_gear_mm))
         #self.respond("### " + str(self.extruder_gear_to_parking_position_mm))
@@ -1837,7 +1985,8 @@ class ROME:
         return True
 
     def load_filament_from_parking_position_to_nozzle(self):
-        self.respond("&&&& LOAD_filament_from_parking_position_TO_NOZZLE")
+        if DEBUG_LOAD:
+            self.respond("&&&& LOAD_filament_from_parking_position_TO_NOZZLE")
         #self.respond("self.cmd_origin: " + self.cmd_origin)
         #self.respond("self.cmd_origin: " + self.cmd_origin)
 
@@ -1845,10 +1994,12 @@ class ROME:
         self.gcode.run_script_from_command('G92 E0')
         
         if not self.is_ooze_ex_active():
-            self.respond("### ### LOAD_filament_from_parking_position_to_nozzle IF NO OOZE_EX")
+            if DEBUG_OOZE_EX:
+                self.respond("### ### LOAD_filament_from_parking_position_to_nozzle IF NO OOZE_EX")
             self.gcode.run_script_from_command('G0 E' + str(self.parking_position_to_nozzle_mm) + ' F' + str(self.nozzle_loading_speed_mms * 60))
         else:
-            self.respond("*** ### *** ### LOAD_filament_from_parking_position_to_nozzle ELSE WITH OOZE_EX #*#*")
+            if DEBUG_OOZE_EX:
+                self.respond("*** ### *** ### LOAD_filament_from_parking_position_to_nozzle ELSE WITH OOZE_EX #*#*")
             self.gcode.run_script_from_command('G90')
             self.gcode.run_script_from_command('G0 E' + str(self.parking_position_to_nozzle_mm / 2) + ' X' + str(self.ooze_move_x) + ' F' + str((self.nozzle_loading_speed_mms + 15) * 60))
             self.gcode.run_script_from_command('G0 E' + str(self.parking_position_to_nozzle_mm / 2) + ' X' + str(self.exchange_old_position[0]) + ' F' + str((self.nozzle_loading_speed_mms + 15) * 60))
@@ -1865,7 +2016,8 @@ class ROME:
 
     def unload_filament_from_nozzle_to_parking_position(self):
         """Retract filament from meltzone into parking zone, streaking across wipe tower if ooze_ex is active."""
-        self.respond("unload_filament_from_nozzle_to_parking_position")
+        if DEBUG_LOAD:
+            self.respond("unload_filament_from_nozzle_to_parking_position")
 
         # unload filament to parking position
         if not self.is_ooze_ex_active():
@@ -1879,7 +2031,8 @@ class ROME:
 
     def unload_filament_from_parking_position_to_toolhead_sensor(self):
         """Retract filament from parking zone back to toolhead sensor, returning to exchange X if ooze_ex is active."""
-        self.respond("unload_filament_from_parking_position_to_toolhead_sensor")
+        if DEBUG_LOAD:
+            self.respond("unload_filament_from_parking_position_to_toolhead_sensor")
 
         # unload filament to toolhead sensor
         self.gcode.run_script_from_command('G92 E0')
@@ -1897,8 +2050,9 @@ class ROME:
         return True
 
     def unload_filament_from_toolhead_sensor(self, new_filament, cache):
-        self.respond("unload_filament_from_toolhead_sensor")
-        self.respond("New_filament : " + str(new_filament))
+        if DEBUG_LOAD:
+            self.respond("unload_filament_from_toolhead_sensor")
+            self.respond("New_filament : " + str(new_filament))
 
         # set unload distance
         unload_distance = self.toolhead_sensor_to_bowden_parking_mm
@@ -1931,7 +2085,8 @@ class ROME:
         return True
 
     def unload_filament_from_caching_position_to_reverse_bowden(self, filament):
-        self.respond("unload_filament_from_caching_position_to_reverse_bowden")
+        if DEBUG_LOAD:
+            self.respond("unload_filament_from_caching_position_to_reverse_bowden")
         
         # select filament
         self.select_tool(filament)
@@ -1962,7 +2117,8 @@ class ROME:
     def park_filament(self):
     
         # try to find the y sensor
-        self.respond("...finding sensor...")
+        if DEBUG_LOAD:
+            self.respond("...finding sensor...")
         step_distance = 20
         max_step_count = 50
         if self.y_filament_sensor_triggered():
@@ -2164,10 +2320,12 @@ class ROME:
     # Filament Sensor
     # -----------------------------------------------------------------------------------------------------------------------------
     def insert_gcode(self):
-        self.respond("Insert_gcode")
+        if DEBUG_STATE:
+            self.respond("Insert_gcode")
 
     def runout_gcode(self):
-        self.respond("Runout_gcode")
+        if DEBUG_STATE:
+            self.respond("Runout_gcode")
 
     # -----------------------------------------------------------------------------------------------------------------------------
     # Pause / Resume (Aligned with RatOS PAUSE & RESUME)

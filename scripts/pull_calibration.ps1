@@ -13,9 +13,12 @@
       - mainsail_ui_state.json (volatile `console.commandHistory` and `gcodehistory` stripped; deterministically
                                 sorted, 2-space indented UTF-8 JSON with strict `[]` array preservation)
 
-    When `-AutoPush` is passed and `git status --porcelain -- reference/` reports changes, stages and commits
-    ONLY `reference/` (leaving any unfinished or even pre-staged edits outside `reference/` untouched) with
-    `"Sync Pi calibration and Mainsail UI state (<timestamp>)"` and pushes to `origin` on the current branch.
+    When `-AutoPush` is passed and `git status --porcelain` reports changes across the 4 host-owned
+    reference files (`reference/printer.cfg`, `reference/moonraker.conf`, `reference/ratos-variables.cfg`,
+    `reference/mainsail_ui_state.json`), stages and commits ONLY those 4 host-owned files (leaving IDE-owned
+    `reference/mainsail_macro_groups.json`, `reference/superslicer_ratos_2_1.md`, and any edits outside
+    `reference/` completely untouched) with `"Sync Pi calibration and Mainsail UI state (<timestamp>)"` and
+    pushes to `origin` on the current branch.
 
 .PARAMETER PiHost
     SSH user@host target (or IP/hostname) for the Raspberry Pi. Defaults to "pi@192.168.0.52".
@@ -471,12 +474,38 @@ if ($AutoPush.IsPresent) {
         return $gText
     }
 
-    $refStatus = (Invoke-GitChecked -GitArgs @("status", "--porcelain", "--", "reference/") -StepLabel "git status reference/").Trim()
-    Write-PullDebug -Step 12 -Message "Checked 'git status --porcelain -- reference/' (hasChanges=$([bool](-not [string]::IsNullOrWhiteSpace($refStatus))))."
+    # Scope strictly to the 4 host-owned reference paths so IDE-owned files inside reference/
+    # (`mainsail_macro_groups.json`, `superslicer_ratos_2_1.md`) and edits outside reference/ stay untouched (M-17).
+    $hostOwnedRefPaths = @(
+        "reference/printer.cfg",
+        "reference/moonraker.conf",
+        "reference/ratos-variables.cfg",
+        "reference/mainsail_ui_state.json"
+    )
+
+    $activeHostRefPaths = @()
+    foreach ($relPath in $hostOwnedRefPaths) {
+        $absPath = Join-Path $romeRoot ($relPath -replace "/", "\")
+        if (Test-Path -LiteralPath $absPath) {
+            $activeHostRefPaths += $relPath
+        } else {
+            $trackedOut = (Invoke-GitChecked -GitArgs @("ls-files", "--", $relPath) -StepLabel "git ls-files $relPath").Trim()
+            if (-not [string]::IsNullOrWhiteSpace($trackedOut)) {
+                $activeHostRefPaths += $relPath
+            }
+        }
+    }
+
+    $refStatus = ""
+    if ($activeHostRefPaths.Count -gt 0) {
+        $statusArgs = @("status", "--porcelain", "--") + $activeHostRefPaths
+        $refStatus = (Invoke-GitChecked -GitArgs $statusArgs -StepLabel "git status host-owned reference files").Trim()
+    }
+    Write-PullDebug -Step 12 -Message "Checked host-owned reference paths ($($activeHostRefPaths -join ', ')) (hasChanges=$([bool](-not [string]::IsNullOrWhiteSpace($refStatus))))."
 
     Write-Host ""
     if ([string]::IsNullOrWhiteSpace($refStatus)) {
-        Write-Host "AutoPush: No changes detected in rome/reference/ (already synchronized with Git)." -ForegroundColor Cyan
+        Write-Host "AutoPush: No changes detected in host-owned reference files (already synchronized with Git)." -ForegroundColor Cyan
     } else {
         $currentBranch = (Invoke-GitChecked -GitArgs @("rev-parse", "--abbrev-ref", "HEAD") -StepLabel "git rev-parse HEAD").Trim()
         if ([string]::IsNullOrWhiteSpace($currentBranch) -or $currentBranch -eq "HEAD") {
@@ -487,14 +516,16 @@ if ($AutoPush.IsPresent) {
         $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
         $commitMsg = "Sync Pi calibration and Mainsail UI state ($timestamp)"
 
-        # Stage ONLY reference/ and commit with `--only -- reference/` so any unstaged or pre-staged
-        # edits outside reference/ remain completely untouched.
-        Write-PullDebug -Step 13 -Message "Staging and committing reference/ only on branch '$currentBranch': $commitMsg"
-        $null = Invoke-GitChecked -GitArgs @("add", "--all", "--", "reference/") -StepLabel "git add reference/"
-        $null = Invoke-GitChecked -GitArgs @("commit", "--only", "-m", $commitMsg, "--", "reference/") -StepLabel "git commit --only reference/"
+        # Stage ONLY the 4 host-owned reference files and commit with `--only -- <paths>` so any unstaged or
+        # pre-staged IDE edits (inside or outside reference/) remain completely untouched.
+        Write-PullDebug -Step 13 -Message "Staging and committing host-owned reference files on branch '$currentBranch': $commitMsg"
+        $addArgs = @("add", "--all", "--") + $activeHostRefPaths
+        $commitArgs = @("commit", "--only", "-m", $commitMsg, "--") + $activeHostRefPaths
+        $null = Invoke-GitChecked -GitArgs $addArgs -StepLabel "git add host-owned reference files"
+        $null = Invoke-GitChecked -GitArgs $commitArgs -StepLabel "git commit --only host-owned reference files"
         $commitSha = (Invoke-GitChecked -GitArgs @("rev-parse", "--short", "HEAD") -StepLabel "git rev-parse --short HEAD").Trim()
 
-        Write-Host "Committed reference/ [$currentBranch $commitSha]: $commitMsg" -ForegroundColor Green
+        Write-Host "Committed host-owned reference files [$currentBranch $commitSha]: $commitMsg" -ForegroundColor Green
         Write-PullDebug -Step 14 -Message "Pushing branch '$currentBranch' to 'origin'..."
         $null = Invoke-GitChecked -GitArgs @("push", "origin", $currentBranch) -StepLabel "git push origin $currentBranch"
         Write-Host "Pushed '$currentBranch' ($commitSha) -> origin/$currentBranch." -ForegroundColor Green

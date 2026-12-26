@@ -282,11 +282,11 @@ if m_modified and not dry_run:
         f.write(m_new)
 
 
-# --- 3. Seed backed-up `pid_prof_*` entries into ratos-variables.cfg without clobbering local probe/IDEX vars ---
+# --- 3. Seed backed-up `pid_prof_*` & `ratos_skew_profile` entries into ratos-variables.cfg without clobbering local probe/IDEX vars ---
 v_modified = False
 v_changes = []
 
-ref_pid_profiles = {}
+ref_seed_entries = {}
 if os.path.isfile(ref_vars_path):
     ref_cp = configparser.ConfigParser()
     ref_cp.read(ref_vars_path, encoding="utf-8")
@@ -296,11 +296,18 @@ if os.path.isfile(ref_vars_path):
                 try:
                     parsed_v = ast.literal_eval(raw_v)
                     if isinstance(parsed_v, dict) and "%" not in repr(parsed_v):
-                        ref_pid_profiles[k] = parsed_v
+                        ref_seed_entries[k] = parsed_v
+                except Exception:
+                    pass
+            elif k == "ratos_skew_profile":
+                try:
+                    parsed_skew = ast.literal_eval(raw_v)
+                    if isinstance(parsed_skew, str) and parsed_skew.strip() and "%" not in repr(parsed_skew):
+                        ref_seed_entries[k] = parsed_skew.strip()
                 except Exception:
                     pass
 
-if ref_pid_profiles:
+if ref_seed_entries:
     local_vars = {}
     local_exists = os.path.isfile(vars_path)
     if local_exists:
@@ -311,14 +318,14 @@ if ref_pid_profiles:
                 local_vars[k] = ast.literal_eval(raw_v)
 
     seeded_names = []
-    for k, prof_val in sorted(ref_pid_profiles.items()):
+    for k, seed_val in sorted(ref_seed_entries.items()):
         if k not in local_vars:
-            local_vars[k] = prof_val
+            local_vars[k] = seed_val
             seeded_names.append(k)
 
     if seeded_names:
         v_modified = True
-        v_changes.append(f"seeded {len(seeded_names)} PID profile(s): {', '.join(seeded_names)}")
+        v_changes.append(f"seeded {len(seeded_names)} variable(s): {', '.join(seeded_names)}")
         if not dry_run:
             if local_exists:
                 shutil.copy2(vars_path, f"{vars_path}.bak.{ts}")
@@ -336,7 +343,7 @@ print("PRINTER_SUMMARY=" + ("; ".join(p_changes) if p_changes else "already up t
 print("MOONRAKER_MODIFIED=" + ("1" if m_modified else "0"))
 print("MOONRAKER_SUMMARY=" + ("; ".join(m_changes) if m_changes else "already up to date"))
 print("VARS_MODIFIED=" + ("1" if v_modified else "0"))
-print("VARS_SUMMARY=" + ("; ".join(v_changes) if v_changes else "no missing pid_prof_* profiles to seed"))
+print("VARS_SUMMARY=" + ("; ".join(v_changes) if v_changes else "no missing pid_prof_* or ratos_skew_profile entries to seed"))
 PYEOF
 )"
 

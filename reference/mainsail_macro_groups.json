@@ -81,7 +81,11 @@
   },
   "macros": {
     "mode": "expert",
-    "hiddenMacros": [],
+    "hiddenMacros": [
+      "COLD_PULL",
+      "LOAD_FILAMENT",
+      "UNLOAD_FILAMENT"
+    ],
     "macrogroups": {
       "b2130001-5643-4f52-8213-000000000001": {
         "name": "Beacon & Heat Soak",
@@ -93,6 +97,14 @@
         "macros": [
           {
             "pos": 1,
+            "name": "SYSTEM_STATUS",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": true,
+            "showInPause": true
+          },
+          {
+            "pos": 2,
             "name": "CALIBRATE_COMP_55_30",
             "color": "group",
             "showInStandby": true,
@@ -100,7 +112,7 @@
             "showInPause": false
           },
           {
-            "pos": 2,
+            "pos": 3,
             "name": "CALIBRATE_COMP_80_40",
             "color": "group",
             "showInStandby": true,
@@ -108,7 +120,7 @@
             "showInPause": false
           },
           {
-            "pos": 3,
+            "pos": 4,
             "name": "CALIBRATE_COMP_110_55",
             "color": "group",
             "showInStandby": true,
@@ -116,7 +128,7 @@
             "showInPause": false
           },
           {
-            "pos": 4,
+            "pos": 5,
             "name": "CALIBRATE_COMP_CUSTOM",
             "color": "group",
             "showInStandby": true,
@@ -124,7 +136,7 @@
             "showInPause": false
           },
           {
-            "pos": 5,
+            "pos": 6,
             "name": "LIST_COMP_PROFILES",
             "color": "group",
             "showInStandby": true,
@@ -132,7 +144,7 @@
             "showInPause": true
           },
           {
-            "pos": 6,
+            "pos": 7,
             "name": "GETBEACON",
             "color": "group",
             "showInStandby": true,
@@ -140,7 +152,7 @@
             "showInPause": true
           },
           {
-            "pos": 7,
+            "pos": 8,
             "name": "TUNE_BEACON_INITIAL",
             "color": "group",
             "showInStandby": true,
@@ -148,7 +160,7 @@
             "showInPause": false
           },
           {
-            "pos": 8,
+            "pos": 9,
             "name": "TUNE_NOZZLE_EXPANSION",
             "color": "group",
             "showInStandby": true,
@@ -156,7 +168,7 @@
             "showInPause": false
           },
           {
-            "pos": 9,
+            "pos": 10,
             "name": "ASA_PREHEAT",
             "color": "group",
             "showInStandby": true,
@@ -164,7 +176,7 @@
             "showInPause": false
           },
           {
-            "pos": 10,
+            "pos": 11,
             "name": "PLA_PREHEAT",
             "color": "group",
             "showInStandby": true,
@@ -172,7 +184,7 @@
             "showInPause": false
           },
           {
-            "pos": 11,
+            "pos": 12,
             "name": "USE_ADAPTIVE_HEATSOAK",
             "color": "group",
             "showInStandby": true,
@@ -180,7 +192,7 @@
             "showInPause": false
           },
           {
-            "pos": 12,
+            "pos": 13,
             "name": "USE_FIXED_HEATSOAK",
             "color": "group",
             "showInStandby": true,
@@ -188,7 +200,7 @@
             "showInPause": false
           },
           {
-            "pos": 13,
+            "pos": 14,
             "name": "USE_NO_HEATSOAK",
             "color": "group",
             "showInStandby": true,
@@ -196,7 +208,7 @@
             "showInPause": false
           },
           {
-            "pos": 14,
+            "pos": 15,
             "name": "RESET_HEATSOAK_SETTINGS",
             "color": "group",
             "showInStandby": true,
@@ -204,7 +216,7 @@
             "showInPause": false
           },
           {
-            "pos": 15,
+            "pos": 16,
             "name": "HEATSOAK_SETTINGS",
             "color": "group",
             "showInStandby": true,
@@ -287,7 +299,7 @@
           },
           {
             "pos": 9,
-            "name": "TIP_FORMING",
+            "name": "CLEAN_NOZZLE_BAKEOUT",
             "color": "group",
             "showInStandby": true,
             "showInPrinting": false,
@@ -295,7 +307,7 @@
           },
           {
             "pos": 10,
-            "name": "DRYING",
+            "name": "ROME_COLD_PULL",
             "color": "group",
             "showInStandby": true,
             "showInPrinting": false,
@@ -303,6 +315,22 @@
           },
           {
             "pos": 11,
+            "name": "TIP_FORMING",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 12,
+            "name": "DRYING",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": false,
+            "showInPause": false
+          },
+          {
+            "pos": 13,
             "name": "TURN_OFF_HEATERS_CUSTOM",
             "color": "group",
             "showInStandby": true,

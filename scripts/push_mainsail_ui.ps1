@@ -218,7 +218,12 @@ def apply_groups_and_normalize(root, desired_payload, preserve_existing_panel_po
         root["macros"] = macros_sec
 
     macros_sec["mode"] = "expert"
-    macros_sec["hiddenMacros"] = normalize_string_list(macros_sec.get("hiddenMacros"))
+    existing_hidden = normalize_string_list(macros_sec.get("hiddenMacros"))
+    desired_hidden = normalize_string_list(desired_macros_sec.get("hiddenMacros"))
+    for hm in desired_hidden:
+        if hm not in existing_hidden:
+            existing_hidden.append(hm)
+    macros_sec["hiddenMacros"] = existing_hidden
 
     macrogroups = macros_sec.get("macrogroups")
     if not isinstance(macrogroups, dict):
@@ -390,6 +395,11 @@ def verify_raw_post_payload(raw_json, expected_key):
             fail("macros.hiddenMacros is not a JSON array [].")
         if '"hiddenMacros":[' not in raw_json or '"hiddenMacros":{}' in raw_json:
             fail("Raw JSON verification failed for macros.hiddenMacros.")
+        hidden_set = set(val.get("hiddenMacros", []))
+        required_hidden = {"COLD_PULL", "LOAD_FILAMENT", "UNLOAD_FILAMENT"}
+        missing_hidden = sorted(required_hidden - hidden_set)
+        if missing_hidden:
+            fail(f"Missing required ROME-hidden stock macro(s) in macros.hiddenMacros: {', '.join(missing_hidden)}")
         mgs = val.get("macrogroups")
         if not isinstance(mgs, dict):
             fail("macros.macrogroups is not a JSON object.")
@@ -398,20 +408,27 @@ def verify_raw_post_payload(raw_json, expected_key):
         for gid, grp in mgs.items():
             if not isinstance(grp, dict) or not isinstance(grp.get("macros"), list):
                 fail(f"macros.macrogroups.{gid}.macros is not a JSON array [].")
+        beacon_grp = mgs.get("b2130001-5643-4f52-8213-000000000001")
+        if isinstance(beacon_grp, dict):
+            b_names = {m.get("name") for m in beacon_grp.get("macros", []) if isinstance(m, dict)}
+            if "SYSTEM_STATUS" not in b_names:
+                fail("Missing SYSTEM_STATUS button in Beacon & Heat Soak.")
         thermal_grp = mgs.get("b2130002-5643-4f52-8213-000000000002")
         if isinstance(thermal_grp, dict):
             names = {m.get("name") for m in thermal_grp.get("macros", []) if isinstance(m, dict)}
             if "SET_PA" in names or "INITIALIZE_PA_TUNING" in names:
                 fail("SET_PA or INITIALIZE_PA_TUNING is still present in Thermal & Extruder Tuning.")
-            required_pid_btns = {
+            required_thermal_btns = {
                 "CALIBRATE_PID_LADDER",
                 "CALIBRATE_PID_CUSTOM",
                 "LIST_PID_PROFILES",
                 "PID_PROFILE_STATUS",
+                "CLEAN_NOZZLE_BAKEOUT",
+                "ROME_COLD_PULL",
             }
-            missing_btns = sorted(required_pid_btns - names)
+            missing_btns = sorted(required_thermal_btns - names)
             if missing_btns:
-                fail(f"Missing required PID profile button(s) in Thermal & Extruder Tuning: {', '.join(missing_btns)}")
+                fail(f"Missing required button(s) in Thermal & Extruder Tuning: {', '.join(missing_btns)}")
 
     elif expected_key == "view":
         if not isinstance(val, dict):

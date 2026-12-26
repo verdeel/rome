@@ -39,6 +39,16 @@ START_PRINT EXTRUDER_TEMP={first_layer_temperature[0]},{first_layer_temperature[
   ```gcode
   {if layer_num >= 0}CHANGE_TOOL TOOL=[next_extruder]{endif}
   ```
+  *(Note: Standalone `T0..T3` commands automatically emitted by SuperSlicer in 4-extruder mode are handled safely as quiet no-ops by `[gcode_macro T0..T3]` so `CHANGE_TOOL` never double-triggers.)*
+* **Pause Print G-code (`Printer Settings -> Custom G-code -> Pause print G-code`):**
+  ```gcode
+  PAUSE
+  ```
+* **Color Change G-code (`Printer Settings -> Custom G-code -> Color change G-code`):**
+  ```gcode
+  M600
+  ```
+  *(Note: `M600` is overridden in `rome.cfg` to pause and park safely at the front via `_PAUSE_ROME` without running stock RatOS's 165 mm `UNLOAD_FILAMENT` bowden yank. Use `ROME_UNLOAD_TOOL` / `ROME_LOAD_TOOL TOOL=1..4` in Mainsail before clicking `RESUME`.)*
 * **After Layer Change G-code (`Printer Settings -> Custom G-code -> After layer change G-code`):**
   ```gcode
   _ON_LAYER_CHANGE LAYER={layer_num + 1}

@@ -1096,7 +1096,7 @@ class PIDProfiles:
             d.pop(var_key, None)
 
         self._atomic_update_save_variables(_remove)
-        self._dbg(12, "Deleted '%s' from ratos-variables.cfg and refreshed SaveVariables." % (var_key,))
+        self._dbg(13, "Deleted '%s' from ratos-variables.cfg and refreshed SaveVariables." % (var_key,))
 
         if self.active_profile == slug:
             self.apply_pid_gains(
