@@ -1,0 +1,22 @@
+{
+  "webcams": [
+    {
+      "aspect_ratio": "4:3",
+      "enabled": true,
+      "extra_data": {},
+      "flip_horizontal": false,
+      "flip_vertical": false,
+      "icon": "mdiWebcam",
+      "location": "printer",
+      "name": "Webcam",
+      "rotation": 0,
+      "service": "mjpegstreamer-adaptive",
+      "snapshot_url": "/webcam/?action=snapshot",
+      "source": "database",
+      "stream_url": "/webcam/?action=stream",
+      "target_fps": 15,
+      "target_fps_idle": 5,
+      "uid": "ef63e5d7-7186-443f-b793-e7f98fafff28"
+    }
+  ]
+}
