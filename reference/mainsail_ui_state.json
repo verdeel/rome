@@ -48,10 +48,6 @@
         "visible": true
       },
       {
-        "name": "machine-settings",
-        "visible": true
-      },
-      {
         "name": "miscellaneous",
         "visible": true
       }
@@ -88,6 +84,10 @@
       {
         "name": "macrogroup_e948fe60-88b9-4f8b-9ccd-c28fa357926b",
         "visible": true
+      },
+      {
+        "name": "machine-settings",
+        "visible": true
       }
     ],
     "mobileLayout": [
@@ -105,6 +105,10 @@
       },
       {
         "name": "zoffset",
+        "visible": true
+      },
+      {
+        "name": "miscellaneous",
         "visible": true
       },
       {
@@ -137,10 +141,6 @@
       },
       {
         "name": "machine-settings",
-        "visible": true
-      },
-      {
-        "name": "miscellaneous",
         "visible": true
       },
       {
@@ -176,6 +176,10 @@
         "visible": true
       },
       {
+        "name": "miscellaneous",
+        "visible": true
+      },
+      {
         "name": "toolhead-control",
         "visible": true
       },
@@ -205,10 +209,6 @@
       },
       {
         "name": "machine-settings",
-        "visible": true
-      },
-      {
-        "name": "miscellaneous",
         "visible": true
       }
     ],
@@ -256,10 +256,6 @@
         "visible": true
       },
       {
-        "name": "machine-settings",
-        "visible": true
-      },
-      {
         "name": "miscellaneous",
         "visible": true
       },
@@ -291,6 +287,10 @@
       },
       {
         "name": "miniconsole",
+        "visible": true
+      },
+      {
+        "name": "machine-settings",
         "visible": true
       }
     ],

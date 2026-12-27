@@ -16,8 +16,10 @@
       2. `-ApplyLayout` mode: fetches live Mainsail DB state from Moonraker (preserving live presets and chart
          colors) and applies the canonical V-Core 3.1 Dashboard layout (`webcam` top-right at index 0, `miniconsole`
          immediately below `temperature`, `toolhead-control` + `extruder-control` above the 4 custom calibration
-         `macrogroup_*` panels, expanded `nonExpandPanels`, zero duplicate panels per viewport) + macro groups +
-         hidden PA/retraction flags + idempotent Moonraker webcam registration in one call.
+         `macrogroup_*` panels, `miscellaneous` immediately above `toolhead-control` on 2-column mobile/tablet,
+         `machine-settings` at the bottom of the `miniconsole` column on desktop & widescreen, expanded
+         `nonExpandPanels`, zero duplicate panels per viewport) + macro groups + hidden PA/retraction flags +
+         idempotent Moonraker webcam registration in one call.
       3. `-GroupsOnly` mode: non-destructively upserts the 4 tuning macro groups, hidden PA/Firmware Retraction
          flags, and idempotent Moonraker webcam registration without moving manually rearranged Dashboard panels.
 
@@ -139,7 +141,7 @@ import urllib.error
 import urllib.request
 
 # Toggleable in-helper Python debug flag (also enabled automatically when PowerShell passes is_debug="1")
-DEBUG_UI_PAYLOAD = False
+DEBUG_mainsail_layout = False
 
 REQUIRED_VIEWPORTS = ("mobile", "tablet", "desktop", "widescreen")
 VIEWPORT_LAYOUT_GROUPS = (
@@ -155,7 +157,7 @@ CUSTOM_TUNING_GROUP_IDS = (
     "b2130004-5643-4f52-8213-000000000004",
 )
 CUSTOM_TUNING_PANELS = tuple(f"macrogroup_{gid}" for gid in CUSTOM_TUNING_GROUP_IDS)
-EXPAND_REQUIRED_PANELS = ("webcam", "miniconsole", "toolhead-control")
+EXPAND_REQUIRED_PANELS = ("webcam", "miniconsole", "toolhead-control", "miscellaneous", "machine-settings")
 OBSOLETE_LEGACY_PANELS = ("control", "tools")
 VOLATILE_TOP_KEYS = ("gcodehistory",)
 
@@ -176,9 +178,32 @@ DEFAULT_WEBCAM_SPEC = {
 }
 
 
-def dbg(is_debug, step, msg):
-    if is_debug or DEBUG_UI_PAYLOAD:
+def dbg(step, msg):
+    if DEBUG_mainsail_layout:
         print(f"[UI-DBG-{step:02d}] {msg}")
+
+
+def dump_layout_columns(dashboard_sec):
+    """Return a concise multi-line dump of ordered panel names per column and viewport."""
+    ordered_viewports = (
+        ("desktop", ("desktopLayout1", "desktopLayout2")),
+        ("widescreen", ("widescreenLayout1", "widescreenLayout2", "widescreenLayout3")),
+        ("tablet", ("tabletLayout1", "tabletLayout2")),
+        ("mobile", ("mobileLayout",)),
+    )
+    lines = []
+    for vp_name, cols in ordered_viewports:
+        col_parts = []
+        for col in cols:
+            entries = dashboard_sec.get(col) if isinstance(dashboard_sec, dict) else []
+            names = [
+                f"{e.get('name')}{'' if e.get('visible', True) else '(hidden)'}"
+                for e in (entries if isinstance(entries, list) else [])
+                if isinstance(e, dict)
+            ]
+            col_parts.append(f"{col}={names}")
+        lines.append(f"  {vp_name:<10}: " + " | ".join(col_parts))
+    return "\n".join(lines)
 
 
 def fail(msg):
@@ -242,7 +267,7 @@ def strip_volatile_noise(root):
         console_sec.pop("commandHistory", None)
 
 
-def apply_canonical_dashboard_layout(dashboard_sec, valid_macrogroup_ids, is_debug=False):
+def apply_canonical_dashboard_layout(dashboard_sec, valid_macrogroup_ids):
     """Rearrange Mainsail v2.20.0 Dashboard columns deterministically across all 4 viewports:
       - `webcam` (`visible: true`) at index 0 (top) of rightmost column (`desktopLayout2`,
         `widescreenLayout3`, `tabletLayout2`) and top of `mobileLayout`.
@@ -250,8 +275,12 @@ def apply_canonical_dashboard_layout(dashboard_sec, valid_macrogroup_ids, is_deb
       - `toolhead-control` (`visible: true`) + `extruder-control` (`visible: true`) directly above the 4 custom
         calibration/tuning `macrogroup_*` panels (`Beacon & Heat Soak`, `Thermal & Extruder Tuning`,
         `Input Shaper & Belts`, `Skew Calibration`).
-      - Strip `webcam`, `miniconsole`, and `toolhead-control` from `dashboard.nonExpandPanels` and guarantee
-        zero duplicate panel names across columns within any viewport."""
+      - Mobile 2-column (`tabletLayout1..2`): `miscellaneous` (`visible: true`) immediately above
+        `toolhead-control` in the same column (`index(miscellaneous) == index(toolhead-control) - 1`).
+      - PC Browser (`desktopLayout1..2`, `widescreenLayout1..3`): `machine-settings` (`visible: true`) at the
+        bottom (index `-1`) of whichever column contains `miniconsole`.
+      - Strip `webcam`, `miniconsole`, `toolhead-control`, `miscellaneous`, and `machine-settings` from
+        `dashboard.nonExpandPanels` and guarantee zero duplicate panel names across columns within any viewport."""
     # Collect existing visibility preferences for non-mandatory secondary panels (e.g. Chamber visible=false)
     vis_map = {}
     extra_panels = []
@@ -311,14 +340,14 @@ def apply_canonical_dashboard_layout(dashboard_sec, valid_macrogroup_ids, is_deb
     tuning_entries = [p_item(tp, True) for tp in CUSTOM_TUNING_PANELS]
     extra_entries = [p_item(ep) for ep in extra_panels]
 
-    # 1. Desktop (2 columns: desktopLayout1 [left], desktopLayout2 [rightmost])
+    # 1. Desktop (2 columns: desktopLayout1 [left], desktopLayout2 [rightmost, contains miniconsole])
+    #    Place `machine-settings` (visible=True) at index -1 (bottom) of the `miniconsole` column.
     dashboard_sec["desktopLayout1"] = [
         p_item("zoffset", True),
         p_item("toolhead-control", True),
         p_item("extruder-control", True),
         *tuning_entries,
         p_item("printsettings"),
-        p_item("machine-settings"),
         p_item("miscellaneous"),
     ]
     dashboard_sec["desktopLayout2"] = [
@@ -326,19 +355,22 @@ def apply_canonical_dashboard_layout(dashboard_sec, valid_macrogroup_ids, is_deb
         p_item("temperature", True),
         p_item("miniconsole", True),
         *extra_entries,
+        p_item("machine-settings", True),
     ]
 
-    # 2. Widescreen (3 columns: widescreenLayout1 [left], widescreenLayout2 [center], widescreenLayout3 [rightmost])
+    # 2. Widescreen (3 columns: widescreenLayout1 [left], widescreenLayout2 [center, contains miniconsole],
+    #    widescreenLayout3 [rightmost])
+    #    Place `machine-settings` (visible=True) at index -1 (bottom) of the `miniconsole` column.
     dashboard_sec["widescreenLayout1"] = [
         p_item("zoffset", True),
         p_item("printsettings"),
-        p_item("machine-settings"),
         p_item("miscellaneous"),
         *[dict(x) for x in extra_entries],
     ]
     dashboard_sec["widescreenLayout2"] = [
         p_item("temperature", True),
         p_item("miniconsole", True),
+        p_item("machine-settings", True),
     ]
     dashboard_sec["widescreenLayout3"] = [
         p_item("webcam", True),
@@ -347,9 +379,23 @@ def apply_canonical_dashboard_layout(dashboard_sec, valid_macrogroup_ids, is_deb
         *[dict(x) for x in tuning_entries],
     ]
 
-    # 3. Tablet (2 columns: tabletLayout1 [left], tabletLayout2 [rightmost])
-    dashboard_sec["tabletLayout1"] = [dict(x) for x in dashboard_sec["desktopLayout1"]]
-    dashboard_sec["tabletLayout2"] = [dict(x) for x in dashboard_sec["desktopLayout2"]]
+    # 3. Tablet / Mobile 2-Column (tabletLayout1 [left], tabletLayout2 [rightmost])
+    #    Place `miscellaneous` (visible=True) immediately above `toolhead-control` in the same column.
+    dashboard_sec["tabletLayout1"] = [
+        p_item("zoffset", True),
+        p_item("miscellaneous", True),
+        p_item("toolhead-control", True),
+        p_item("extruder-control", True),
+        *[dict(x) for x in tuning_entries],
+        p_item("printsettings"),
+        p_item("machine-settings"),
+    ]
+    dashboard_sec["tabletLayout2"] = [
+        p_item("webcam", True),
+        p_item("temperature", True),
+        p_item("miniconsole", True),
+        *[dict(x) for x in extra_entries],
+    ]
 
     # 4. Mobile (1 column: mobileLayout)
     dashboard_sec["mobileLayout"] = [
@@ -357,30 +403,31 @@ def apply_canonical_dashboard_layout(dashboard_sec, valid_macrogroup_ids, is_deb
         p_item("temperature", True),
         p_item("miniconsole", True),
         p_item("zoffset", True),
+        p_item("miscellaneous", True),
         p_item("toolhead-control", True),
         p_item("extruder-control", True),
         *[dict(x) for x in tuning_entries],
         p_item("printsettings"),
         p_item("machine-settings"),
-        p_item("miscellaneous"),
         *[dict(x) for x in extra_entries],
     ]
 
-    # Un-collapse webcam, miniconsole, and toolhead-control in dashboard.nonExpandPanels
+    # Un-collapse required panels in dashboard.nonExpandPanels
     nep = dashboard_sec.get("nonExpandPanels")
     if isinstance(nep, dict):
         for vp in list(nep.keys()):
             nep[vp] = [x for x in normalize_string_list(nep.get(vp)) if x not in EXPAND_REQUIRED_PANELS]
 
-    dbg(
-        is_debug,
-        7,
-        "Applied canonical Dashboard layout across desktop, widescreen, tablet, and mobile "
-        f"(extra secondary macrogroups preserved: {len(extra_entries)}).",
-    )
+    if DEBUG_mainsail_layout:
+        dbg(
+            7,
+            "Applied canonical Dashboard layout across desktop, widescreen, tablet, and mobile "
+            f"(extra secondary macrogroups preserved: {len(extra_entries)}).",
+        )
+        dbg(8, "Final ordered Dashboard columns:\n" + dump_layout_columns(dashboard_sec))
 
 
-def apply_groups_and_normalize(root, desired_payload, apply_layout=False, is_debug=False):
+def apply_groups_and_normalize(root, desired_payload, apply_layout=False):
     if not isinstance(root, dict):
         root = {}
 
@@ -475,7 +522,7 @@ def apply_groups_and_normalize(root, desired_payload, apply_layout=False, is_deb
             dashboard_sec[d_key] = normalize_object_list(dashboard_sec.get(d_key), "name")
 
     if apply_layout:
-        apply_canonical_dashboard_layout(dashboard_sec, set(macrogroups.keys()), is_debug=is_debug)
+        apply_canonical_dashboard_layout(dashboard_sec, set(macrogroups.keys()))
     else:
         # -GroupsOnly mode: preserve manual Dashboard panel positions; append only if absent across viewport
         for default_col, viewport_cols in VIEWPORT_LAYOUT_GROUPS:
@@ -589,6 +636,33 @@ def verify_canonical_dashboard_layout(val):
                 break
         if th_loc is None:
             fail(f"'toolhead-control' panel missing in viewport '{vp_name}'.")
+
+        # 4. Mobile 2-column (tabletLayout): miscellaneous immediately above toolhead-control in same column
+        if vp_name == "tablet":
+            th_col, th_idx = th_loc
+            th_names = [e.get("name") for e in val[th_col]]
+            if "miscellaneous" not in th_names:
+                fail(f"'miscellaneous' must share column dashboard.{th_col} with 'toolhead-control'.")
+            misc_idx = th_names.index("miscellaneous")
+            if misc_idx != th_idx - 1:
+                fail(
+                    f"tabletLayout: 'miscellaneous' (idx {misc_idx}) must be immediately above "
+                    f"'toolhead-control' (idx {th_idx}) in dashboard.{th_col}."
+                )
+            if val[th_col][misc_idx].get("visible") is not True:
+                fail(f"tabletLayout: 'miscellaneous' must be visible in dashboard.{th_col}.")
+
+        # 5. Desktop & Widescreen: machine-settings at bottom (index -1) of the miniconsole column
+        if vp_name in ("desktop", "widescreen"):
+            mc_col = temp_loc[0]
+            mc_entries = val[mc_col]
+            if not mc_entries or mc_entries[-1].get("name") != "machine-settings":
+                fail(
+                    f"{vp_name}: 'machine-settings' must be at index -1 (bottom) of miniconsole column "
+                    f"dashboard.{mc_col} (found {[e.get('name') for e in mc_entries]})."
+                )
+            if mc_entries[-1].get("visible") is not True:
+                fail(f"{vp_name}: 'machine-settings' must be visible in dashboard.{mc_col}.")
 
 
 def build_and_verify_raw_payload(root, top_key, verify_canonical_layout=False):
@@ -754,7 +828,7 @@ def build_and_verify_webcam_post_payload(desired_spec, existing_uid=None):
     return raw_json, parsed
 
 
-def ensure_moonraker_webcam(active_base, webcams_json_path, is_dry_run, is_debug):
+def ensure_moonraker_webcam(active_base, webcams_json_path, is_dry_run):
     """Query GET /server/webcams/list and idempotently register/upsert an enabled webcam via
     POST /server/webcams/item whenever no enabled webcam exists."""
     desired_spec, spec_source = load_desired_webcam_spec(webcams_json_path)
@@ -768,19 +842,19 @@ def ensure_moonraker_webcam(active_base, webcams_json_path, is_dry_run, is_debug
             existing_list = m_data["result"].get("webcams", [])
         elif isinstance(m_data, dict) and isinstance(m_data.get("webcams"), list):
             existing_list = m_data["webcams"]
-        dbg(is_debug, 10, f"Loaded {len(existing_list)} mock Moonraker webcam(s) from '{mock_webcams_path}'.")
+        dbg(11, f"Loaded {len(existing_list)} mock Moonraker webcam(s) from '{mock_webcams_path}'.")
     elif not is_dry_run and active_base:
         w_status, w_resp = http_get_json(f"{active_base}/server/webcams/list", timeout_sec=10)
         if w_status == 200 and isinstance(w_resp, dict) and isinstance(w_resp.get("result"), dict):
             existing_list = w_resp["result"].get("webcams", [])
-        dbg(is_debug, 10, f"Fetched {len(existing_list)} existing webcam(s) from '{active_base}/server/webcams/list'.")
+        dbg(11, f"Fetched {len(existing_list)} existing webcam(s) from '{active_base}/server/webcams/list'.")
     else:
-        dbg(is_debug, 10, "DryRun webcam check (simulating 0 enabled webcams to verify POST payload).")
+        dbg(11, "DryRun webcam check (simulating 0 enabled webcams to verify POST payload).")
 
     enabled_cams = [w for w in existing_list if isinstance(w, dict) and w.get("enabled") is True]
     if enabled_cams:
         cam_names = ", ".join(str(w.get("name", "webcam")) for w in enabled_cams)
-        dbg(is_debug, 11, f"Enabled webcam already present ({cam_names}); skipping POST /server/webcams/item.")
+        dbg(12, f"Enabled webcam already present ({cam_names}); skipping POST /server/webcams/item.")
         return f"already enabled ({cam_names})"
 
     # Reuse uid if a disabled database-backed entry matches name or stream_url
@@ -797,8 +871,7 @@ def ensure_moonraker_webcam(active_base, webcams_json_path, is_dry_run, is_debug
 
     raw_webcam_json, verified_cam = build_and_verify_webcam_post_payload(desired_spec, existing_uid=reuse_uid)
     dbg(
-        is_debug,
-        11,
+        12,
         f"Verified webcam POST payload from {spec_source} (name='{verified_cam['name']}', "
         f"stream='{verified_cam['stream_url']}', uid={reuse_uid or 'new'}).",
     )
@@ -808,17 +881,19 @@ def ensure_moonraker_webcam(active_base, webcams_json_path, is_dry_run, is_debug
 
     if not is_dry_run and active_base:
         http_post_raw_json(f"{active_base}/server/webcams/item", raw_webcam_json, timeout_sec=10)
-        dbg(is_debug, 12, f"Registered/upserted webcam '{verified_cam['name']}' via POST {active_base}/server/webcams/item.")
+        dbg(13, f"Registered/upserted webcam '{verified_cam['name']}' via POST {active_base}/server/webcams/item.")
         return f"registered '{verified_cam['name']}' ({verified_cam['stream_url']}) [{spec_source}]"
 
     return f"verified dry-run upsert '{verified_cam['name']}' ({verified_cam['stream_url']}) [{spec_source}]"
 
 
 def main():
+    global DEBUG_mainsail_layout
     clean_host = sys.argv[1]
     mode = sys.argv[2]
     is_dry_run = sys.argv[3] == "1"
-    is_debug = sys.argv[4] == "1"
+    if sys.argv[4] == "1":
+        DEBUG_mainsail_layout = True
     groups_json_path = sys.argv[5]
     ui_state_json_path = sys.argv[6]
     webcams_json_path = sys.argv[7]
@@ -827,7 +902,6 @@ def main():
         desired_payload = json.load(f)
 
     dbg(
-        is_debug,
         3,
         f"Loaded {len(desired_payload.get('macros', {}).get('macrogroups', {}))} macro groups from '{groups_json_path}'.",
     )
@@ -840,7 +914,7 @@ def main():
     if not is_dry_run:
         for base in candidate_bases:
             probe_url = f"{base}/server/info"
-            dbg(is_debug, 4, f"Probing Moonraker API at '{probe_url}'...")
+            dbg(4, f"Probing Moonraker API at '{probe_url}'...")
             try:
                 status, _ = http_get_json(probe_url, timeout_sec=5)
                 if status == 200:
@@ -852,9 +926,9 @@ def main():
             fail(
                 f"Could not reach Moonraker at {' or '.join(candidate_bases)}. Verify the Pi is online at '{clean_host}'."
             )
-        dbg(is_debug, 5, f"Connected to Moonraker at '{active_base}'.")
+        dbg(5, f"Connected to Moonraker at '{active_base}'.")
     else:
-        dbg(is_debug, 4, f"DryRun enabled; skipping live Moonraker HTTP requests to '{clean_host}'.")
+        dbg(4, f"DryRun enabled; skipping live Moonraker HTTP requests to '{clean_host}'.")
 
     seeded_from_theme = False
     mock_db_path = os.environ.get("ROME_MOCK_MAINSAIL_JSON", "").strip()
@@ -873,7 +947,7 @@ def main():
             existing_root = loaded_state
         else:
             fail(f"Saved UI state at '{ui_state_json_path}' is not a JSON object.")
-        dbg(is_debug, 6, f"Loaded full Mainsail UI snapshot ({len(existing_root)} top-level keys) from '{ui_state_json_path}'.")
+        dbg(6, f"Loaded full Mainsail UI snapshot ({len(existing_root)} top-level keys) from '{ui_state_json_path}'.")
     else:
         existing_root = {}
         if mock_db_path:
@@ -888,7 +962,7 @@ def main():
                 existing_root = mock_data["result"]["value"]
             elif isinstance(mock_data, dict):
                 existing_root = mock_data
-            dbg(is_debug, 6, f"Loaded mock Moonraker DB state from '{mock_db_path}'.")
+            dbg(6, f"Loaded mock Moonraker DB state from '{mock_db_path}'.")
         elif not is_dry_run:
             status, db_resp = http_get_json(f"{active_base}/server/database/item?namespace=mainsail", timeout_sec=10)
             if (
@@ -898,29 +972,28 @@ def main():
                 and isinstance(db_resp["result"].get("value"), dict)
             ):
                 existing_root = db_resp["result"]["value"]
-                dbg(is_debug, 6, f"Fetched live 'mainsail' DB namespace ({len(existing_root)} top-level keys).")
+                dbg(6, f"Fetched live 'mainsail' DB namespace ({len(existing_root)} top-level keys).")
             elif status == 404:
-                dbg(is_debug, 6, "'mainsail' namespace returned HTTP 404; seeding from RatOS .theme/default.json...")
+                dbg(6, "'mainsail' namespace returned HTTP 404; seeding from RatOS .theme/default.json...")
                 t_status, t_resp = http_get_json(
                     f"{active_base}/server/files/config/.theme/default.json", timeout_sec=10
                 )
                 if t_status == 200 and isinstance(t_resp, dict):
                     existing_root = t_resp
                     seeded_from_theme = True
-                    dbg(is_debug, 6, f"Seeded initial settings from Pi '.theme/default.json' ({len(existing_root)} keys).")
+                    dbg(6, f"Seeded initial settings from Pi '.theme/default.json' ({len(existing_root)} keys).")
         elif mode == "apply_layout" and os.path.isfile(ui_state_json_path):
             with open(ui_state_json_path, "r", encoding="utf-8") as f:
                 loaded_state = json.load(f)
             if isinstance(loaded_state, dict):
                 existing_root = loaded_state.get("result", {}).get("value", loaded_state)
-            dbg(is_debug, 6, f"Seeded DryRun -ApplyLayout preview from '{ui_state_json_path}'.")
+            dbg(6, f"Seeded DryRun -ApplyLayout preview from '{ui_state_json_path}'.")
 
     should_apply_layout = mode in ("full_restore", "apply_layout")
     normalized_root, summaries = apply_groups_and_normalize(
         existing_root,
         desired_payload,
         apply_layout=should_apply_layout,
-        is_debug=is_debug,
     )
 
     # Optional offline helper mode used to rewrite reference/mainsail_ui_state.json deterministically
@@ -929,7 +1002,7 @@ def main():
         formatted_state = json.dumps(normalized_root, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
         with open(write_snapshot_target, "w", encoding="utf-8", newline="\n") as wf:
             wf.write(formatted_state)
-        dbg(is_debug, 13, f"Wrote sorted normalized UI state snapshot to '{write_snapshot_target}'.")
+        dbg(14, f"Wrote sorted normalized UI state snapshot to '{write_snapshot_target}'.")
 
     if mode == "full_restore" or seeded_from_theme:
         keys_to_write = list(normalized_root.keys())
@@ -946,8 +1019,7 @@ def main():
         verified_payloads.append((top_key, raw_payload))
 
     dbg(
-        is_debug,
-        8,
+        9,
         f"Pre-POST raw JSON verification passed for {len(verified_payloads)} key(s): {', '.join(keys_to_write)}.",
     )
 
@@ -959,13 +1031,12 @@ def main():
         post_url = f"{active_base}/server/database/item"
         for top_key, raw_payload in verified_payloads:
             http_post_raw_json(post_url, raw_payload, timeout_sec=10)
-        dbg(is_debug, 9, f"Committed verified keys ({', '.join(keys_to_write)}) to '{post_url}'.")
+        dbg(10, f"Committed verified keys ({', '.join(keys_to_write)}) to '{post_url}'.")
 
     webcam_status = ensure_moonraker_webcam(
         active_base=active_base,
         webcams_json_path=webcams_json_path,
         is_dry_run=is_dry_run,
-        is_debug=is_debug,
     )
 
     if mode == "full_restore":
@@ -982,7 +1053,10 @@ def main():
         print(f"  [{item['color']}] {item['name']:<28} ({item['count']:>2} buttons)")
     print("  [extruder] showPressureAdvance=false, showFirmwareRetraction=false")
     if should_apply_layout:
-        print("  [layout]   webcam top-right [0] | temperature -> miniconsole | toolhead+extruder -> tuning groups")
+        print(
+            "  [layout]   webcam top-right [0] | temperature -> miniconsole | toolhead+extruder -> tuning groups | "
+            "tablet: misc above toolhead | pc: machine-settings bottom of miniconsole col"
+        )
     print(f"  [webcam]   {webcam_status}")
     print(f"  [keys]     {', '.join(keys_to_write)}")
     print("")
