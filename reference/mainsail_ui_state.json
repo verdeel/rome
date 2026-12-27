@@ -3,6 +3,7 @@
     "height": 500
   },
   "control": {
+    "enableXYHoming": true,
     "extruder": {
       "feedamount": 50,
       "feedrate": 5

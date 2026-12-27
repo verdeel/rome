@@ -143,6 +143,7 @@ import urllib.request
 # Toggleable in-helper Python debug flags (also enabled automatically when PowerShell passes is_debug="1")
 DEBUG_mainsail_layout = False
 DEBUG_mainsail_presets = False
+DEBUG_mainsail_control = False
 
 REQUIRED_VIEWPORTS = ("mobile", "tablet", "desktop", "widescreen")
 VIEWPORT_LAYOUT_GROUPS = (
@@ -226,6 +227,24 @@ def dbg(step, msg):
 def dbg_preset(step, msg):
     if DEBUG_mainsail_presets:
         print(f"[PRESET-DBG-{step:02d}] {msg}")
+
+
+def dbg_ctrl(step, msg):
+    if DEBUG_mainsail_control:
+        print(f"[CTRL-DBG-{step:02d}] {msg}")
+
+
+def dump_control_summary(control_obj):
+    """Return a concise summary of Mainsail `control` settings (including combined XY homing,
+    style, jog steps, and extruder feedrate/amount) for console verification."""
+    if not isinstance(control_obj, dict):
+        return "  (invalid control object)"
+    parts = [f"enableXYHoming={control_obj.get('enableXYHoming')}"]
+    for k in sorted(control_obj.keys()):
+        if k == "enableXYHoming":
+            continue
+        parts.append(f"{k}={control_obj[k]!r}")
+    return "  " + " | ".join(parts)
 
 
 def dump_presets_summary(presets_obj):
@@ -639,6 +658,17 @@ def apply_groups_and_normalize(root, desired_payload, apply_layout=False):
         dbg_preset(1, f"Replaced {prev_count} existing preset(s) with {len(CANONICAL_MAINSAIL_PRESETS['presets'])} canonical bed+chamber preset(s).")
         dbg_preset(2, "Canonical Mainsail presets summary:\n" + dump_presets_summary(root["presets"]))
 
+    # 5. Upsert Mainsail combined XY homing (`control.enableXYHoming = True`) while preserving jog/feedrate prefs
+    control_sec = root.get("control")
+    if not isinstance(control_sec, dict):
+        control_sec = {}
+        root["control"] = control_sec
+    prev_xy = control_sec.get("enableXYHoming")
+    control_sec["enableXYHoming"] = True
+    if DEBUG_mainsail_control:
+        dbg_ctrl(1, f"Set control.enableXYHoming=True (was {prev_xy!r}), preserving {len(control_sec) - 1} existing control key(s).")
+        dbg_ctrl(2, "Mainsail control summary:\n" + dump_control_summary(control_sec))
+
     return root, summaries
 
 
@@ -889,6 +919,15 @@ def verify_raw_post_payload(raw_json, expected_key, verify_canonical_layout=Fals
             fail(f"Preset order mismatch: expected ['ASA / ABS', 'PETG', 'PLA'], got {seen_names}.")
         dbg_preset(3, f"Pre-POST raw JSON verification passed for presets ({', '.join(seen_names)} + cooldownGcode).")
 
+    elif expected_key == "control":
+        if not isinstance(val, dict):
+            fail("control value must be a JSON object.")
+        if val.get("enableXYHoming") is not True:
+            fail(f"control.enableXYHoming must be true (got {val.get('enableXYHoming')!r}).")
+        if '"enableXYHoming":true' not in raw_json:
+            fail("Raw JSON verification failed for control.enableXYHoming.")
+        dbg_ctrl(3, "Pre-POST raw JSON verification passed for control (enableXYHoming=true).")
+
     elif expected_key == "view":
         if not isinstance(val, dict):
             fail("view value must be a JSON object.")
@@ -1017,13 +1056,14 @@ def ensure_moonraker_webcam(active_base, webcams_json_path, is_dry_run):
 
 
 def main():
-    global DEBUG_mainsail_layout, DEBUG_mainsail_presets
+    global DEBUG_mainsail_layout, DEBUG_mainsail_presets, DEBUG_mainsail_control
     clean_host = sys.argv[1]
     mode = sys.argv[2]
     is_dry_run = sys.argv[3] == "1"
     if sys.argv[4] == "1":
         DEBUG_mainsail_layout = True
         DEBUG_mainsail_presets = True
+        DEBUG_mainsail_control = True
     groups_json_path = sys.argv[5]
     ui_state_json_path = sys.argv[6]
     webcams_json_path = sys.argv[7]
@@ -1137,7 +1177,7 @@ def main():
     if mode == "full_restore" or seeded_from_theme:
         keys_to_write = list(normalized_root.keys())
     else:
-        keys_to_write = ["macros", "dashboard", "view", "presets"]
+        keys_to_write = ["macros", "dashboard", "view", "presets", "control"]
 
     verified_payloads = []
     for top_key in keys_to_write:
@@ -1183,6 +1223,7 @@ def main():
         print(f"  [{item['color']}] {item['name']:<28} ({item['count']:>2} buttons)")
     print("  [extruder] showPressureAdvance=false, showFirmwareRetraction=false")
     print("  [presets]  ASA / ABS (110/55C) | PETG (85/40C) | PLA (50/30C) | extruder=off | cooldownGcode set")
+    print("  [control]  enableXYHoming=true (combined XY home button enabled; jog/feedrates preserved)")
     if should_apply_layout:
         print(
             "  [layout]   webcam top-right [0] | temperature -> miniconsole | toolhead+extruder -> tuning groups | "
