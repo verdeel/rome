@@ -46,7 +46,7 @@ Moonraker tracks `~/rome` (`origin: https://github.com/verdeel/rome.git`, `prima
 | `printer_custom/customconfig.cfg` | `printer_data/config/customconfig.cfg` | IDE-owned (`ln -sf`, backup once) | RatOS 2.1.3 vars, adaptive heat soak, Z-remap, dryer, `!PD12` fan, `[resonance_tester]` |
 | `printer_custom/custommacros.cfg` | `printer_data/config/custommacros.cfg` | IDE-owned (`ln -sf`, backup once) | `SET_PA` (5-extruder PA sync), `DUMP_VARIABLES`, `TIP_FORMING`, cold-clickable ROME modal `LOAD_FILAMENT` / `UNLOAD_FILAMENT`, `COLD_PULL` / `ROME_COLD_PULL` |
 | `printer_custom/customutils.cfg` | `printer_data/config/customutils.cfg` | IDE-owned (`ln -sf`, backup once) | Native 2.1.3 `_USER_START_PRINT*`/`_USER_END_PRINT*`, `_RECOVER_LEFTOVER_FILAMENT_BEFORE_PROBING`, `_CHAMBER_HEATER_ON` PID, `DRYING`, `gradual_cooldown`, `_pi_cooling_watchdog` |
-| `printer_custom/custombeacon.cfg` | `printer_data/config/custombeacon.cfg` | IDE-owned (`ln -sf`, backup once) | Paired `(bed, chamber)` `SELECT_BEACON_COMPENSATION_PROFILE` (`>20°C` warning), clean-nozzle guarded `CALIBRATE_COMP_55_30`/`80_40`/`110_55`, native heatsoak wrappers |
+| `printer_custom/custombeacon.cfg` | `printer_data/config/custombeacon.cfg` | IDE-owned (`ln -sf`, backup once) | Paired `(bed, chamber)` `SELECT_BEACON_COMPENSATION_PROFILE` (`>20°C` warning), clean-nozzle guarded `CALIBRATE_COMP_PLA`/`PETG`/`ASA`, native heatsoak wrappers |
 | `printer_custom/customtuning.cfg` | `printer_data/config/customtuning.cfg` | IDE-owned (`ln -sf`, backup once) | `[pid_profiles]`, `SYSTEM_STATUS`, `CLEAN_NOZZLE_BAKEOUT`, `ROME_BOWDEN_TEST`, `CALIBRATE_PID_LADDER`/`CUSTOM`, PID/100 mm tuning, `CALIBRATE_COMP_CUSTOM`, input shaper/belts, skew bypass |
 | `printer_custom/buttons.cfg` | `printer_data/config/buttons.cfg` | IDE-owned (`ln -sf`, backup once) | Physical `gcode_button` on `!PG15` (`RESUME` when paused, `DRYING` when idle) |
 | `printer_custom/rome.cfg` | `printer_data/config/rome.cfg` | IDE-owned (`ln -sf`, backup once) | Active ROME overrides (F1/F2/toolhead sensors, hooks, live 3-state `T0..T3` bar + idle confirmation popups, ROME-safe `M600`, unload, `[rome]`) |
@@ -65,7 +65,7 @@ Moonraker tracks `~/rome` (`origin: https://github.com/verdeel/rome.git`, `prima
 | `scripts/switch_branch.sh` | `rome/scripts/switch_branch.sh` | IDE-owned (LF bash) | Verifies clean `~/rome`, fetches/checks out branch, fast-forwards, runs `install.sh` |
 | `scripts/pull_calibration.ps1` | *(run on Windows workstation)* | IDE-owned (PowerShell + Python 3) | Pulls `printer.cfg`, `moonraker.conf`, `ratos-variables.cfg`, `crowsnest.conf` + sorted `mainsail_ui_state.json` & `moonraker_webcams.json`; `-AutoPush` commits strictly the 6 host-owned files in `reference/` |
 | `scripts/sync_from_pi.cmd` | *(double-click on Windows)* | IDE-owned (CRLF batch) | One-click wrapper running `pull_calibration.ps1 -AutoPush` (pauses briefly on errors) |
-| `scripts/push_mainsail_ui.ps1` | *(run on Windows workstation)* | IDE-owned (PowerShell + Python 3) | Full UI restore (default), `-ApplyLayout` (canonical Dashboard columns + groups + flags + webcam), or `-GroupsOnly`; idempotently registers webcam via `POST /server/webcams/item` |
+| `scripts/push_mainsail_ui.ps1` | *(run on Windows workstation)* | IDE-owned (PowerShell + Python 3) | Full UI restore (default), `-ApplyLayout` (canonical Dashboard columns + groups + presets + flags + webcam), or `-GroupsOnly` (groups + presets + flags + webcam); idempotently registers webcam via `POST /server/webcams/item` |
 | `reference/mainsail_macro_groups.json` | *(Mainsail tuning groups JSON)* | IDE-owned (JSON) | Static 4-group definition (`SYSTEM_STATUS`, `CLEAN_NOZZLE_BAKEOUT`, `ROME_COLD_PULL`; `hiddenMacros` hides stock `COLD_PULL` while leaving `LOAD/UNLOAD_FILAMENT` on Extruder card) |
 | `reference/mainsail_ui_state.json` | `Moonraker DB namespace=mainsail` | Host-owned (HTTP GET pull) | Canonical Mainsail UI layout (`webcam` top-right `[0]`, `temperature` -> `miniconsole`, `toolhead-control` + `extruder-control` -> tuning groups), presets & chart colors |
 | `reference/moonraker_webcams.json` | `Moonraker /server/webcams/list` | Host-owned (HTTP GET pull) | Moonraker webcam registry snapshot (used by `push_mainsail_ui.ps1`, with Crowsnest MJPEG-Adaptive `/webcam/?action=stream` fallback) |
@@ -105,7 +105,7 @@ printer.cfg                                       # Host-owned local file (SAVE_
 │       │   ├── feeder/feeder_1_orbiter_1004.cfg  # Overridden below in extruder_feeder.cfg (dir_pin: PC1, run_current: 0.7)
 │       │   └── feeder/feeder_2_orbiter_1004.cfg  # Overridden below in extruder_feeder.cfg (dir_pin: PF10, run_current: 0.7)
 │       └── rome/hotends/rapido_uhf.cfg           # Overridden below in rome.cfg
-└── custombeacon.cfg                              # SELECT_BEACON_COMPENSATION_PROFILE, CALIBRATE_COMP_55_30/80_40/110_55, preheats, native heatsoak wrappers
+└── custombeacon.cfg                              # SELECT_BEACON_COMPENSATION_PROFILE, CALIBRATE_COMP_PLA/PETG/ASA, preheats, native heatsoak wrappers
 ```
 
 * **Key Override Precedence (Last Writer Wins):**
@@ -216,14 +216,14 @@ Tags: **`ROME-Only`**, **`Shared`**, **`Printer-Only`**.
 | `_USER_END_START_PRINT`, `_USER_END_PRINT_FINISHED` | `Shared` | `printer_custom/customutils.cfg` | RatOS 2.1.3 `START_PRINT` / `END_PRINT`; `_SKEW_ON_START_PRINT_END` + `PID_PROFILE_APPLY_TOOL ARM=1` at start end; `_SKEW_RESET_BYPASS_AFTER_PRINT` + `PID_PROFILE_RESET QUIET=1` at print end |
 | `CALIBRATE_PID_LADDER`, `CALIBRATE_PID_CUSTOM`, `LIST_PID_PROFILES`, `PID_PROFILE_STATUS` | `Printer-Only` | `printer_custom/customtuning.cfg` | Mainsail `Thermal & Extruder Tuning` panel; 4-point monotonic upward `PLA -> PETG -> ASA 0% -> ASA 25%` runtime PID ladder, single-point custom autotune, and live `ControlPID` inspection |
 | `_USER_END_PRINT_BEFORE_HEATERS_OFF` | `Shared` | `printer_custom/customutils.cfg` | RatOS 2.1.3 `END_PRINT`; unloads active ROME filament via `ROME_UNLOAD_ALL` if native `END_PRINT` is used |
-| `TUNE_PID_HOTEND`, `TUNE_PID_BED`, `TUNE_PID_CHAMBER`, `TUNE_EXTRUDER_100MM` | `Shared` / `Printer-Only` | `printer_custom/customtuning.cfg` | Mainsail `Thermal & Extruder Tuning` panel; `TUNE_EXTRUDER_100MM` supports `FEEDER=0` (toolhead-only) or `FEEDER=1..4` ROME sync |
+| `TUNE_PID_HOTEND`, `TUNE_PID_BED`, `TUNE_PID_CHAMBER`, `TUNE_EXTRUDER_100` | `Shared` / `Printer-Only` | `printer_custom/customtuning.cfg` | Mainsail `Thermal & Extruder Tuning` panel; `TUNE_EXTRUDER_100` supports `FEEDER=0` (toolhead-only) or `FEEDER=1..4` ROME sync |
 | `CALIBRATE_COMP_CUSTOM`, `TUNE_BEACON_INITIAL`, `TUNE_NOZZLE_EXPANSION`, `LIST_COMP_PROFILES` | `Printer-Only` | `printer_custom/customtuning.cfg` | Mainsail `Beacon & Heat Soak` panel; custom paired `comp_<bed>_<chamber>` builder, clean-nozzle guarded initial/expansion calibration, nearest-neighbor preview |
 | `TUNE_INPUT_SHAPER`, `APPLY_INPUT_SHAPER`, `TUNE_BELT_TENSION` | `Printer-Only` | `printer_custom/customtuning.cfg` | Mainsail `Input Shaper & Belts` panel; wraps `GENERATE_SHAPER_GRAPHS`, `SHAPER_CALIBRATE` + `SAVE_CONFIG`, and `MEASURE_COREXY_BELT_TENSION` |
 | `SKEW_BYPASS_NEXT_PRINT`, `SKEW_RESTORE`, `SKEW_STATUS`, `SKEW_SAVE_MEASURED`, `_LOAD_RATOS_SKEW_PROFILE`, `_SKEW_CTL`, `_SKEW_INIT` | `Shared` / `Printer-Only` | `printer_custom/customtuning.cfg` | Mainsail `Skew Calibration` panel + `START_PRINT`/`END_PRINT`/`CANCEL_PRINT`/`ROME_END_PRINT`; one-shot zero-skew calibration bypass & `AC/BD/AD` profile saver |
 | `_CHAMBER_HEATER_ON` | `Printer-Only` | `RatOS/macros/chamber_heater.cfg` -> `printer_custom/customutils.cfg` | `START_PRINT`, `BEACON_CREATE_SCAN_COMPENSATION_MESH`, `BEACON_FINAL_CALIBRATION`, `CHAMBER_HEATER_ON`; direct closed-loop PID on `chamber_heater` |
 | `SELECT_BEACON_COMPENSATION_PROFILE` | `Printer-Only` | `printer_custom/custombeacon.cfg` | `_USER_START_PRINT`, `_USER_START_PRINT_BEFORE_HOMING`, `ASA/PLA_PREHEAT`, `SETBEACON_AUTO`; nearest-neighbor `(bed, chamber)` selector with fresh-card empty-mesh guard |
-| `CALIBRATE_COMP_55_30`, `CALIBRATE_COMP_80_40`, `CALIBRATE_COMP_110_55`, `_CALIBRATE_BEACON_COMP_PAIR` | `Printer-Only` | `printer_custom/custombeacon.cfg` | One-click Mainsail calibration buttons (`USE_ADAPTIVE_HEATSOAK` + `BEACON_CREATE_SCAN_COMPENSATION_MESH` -> `comp_55_30`, `comp_80_40`, `comp_110_55`) |
-| `Adaptive_Soak`, `Reset_Heatsoak`, `No_Soak`, `Soak_1hr`, `Set_Heatsoak`, `Yes/No_Extruder_Soak` | `Printer-Only` | `printer_custom/custombeacon.cfg` | Wraps RatOS 2.1.3 native `USE_ADAPTIVE_HEATSOAK`, `RESET_HEATSOAK_SETTINGS`, `USE_NO_HEATSOAK`, `USE_FIXED_HEATSOAK`, `HEATSOAK_SETTINGS` |
+| `CALIBRATE_COMP_PLA`, `CALIBRATE_COMP_PETG`, `CALIBRATE_COMP_ASA`, `_CALIBRATE_BEACON_COMP_PAIR` | `Printer-Only` | `printer_custom/custombeacon.cfg` | One-click Mainsail calibration buttons (`USE_ADAPTIVE_HEATSOAK` + `BEACON_CREATE_SCAN_COMPENSATION_MESH` -> `comp_55_30`, `comp_80_40`, `comp_110_55`) |
+| `Adaptive_Soak`, `Reset_Heatsoak`, `No_Soak`, `Soak_60`, `Set_Heatsoak`, `Yes/No_Extruder_Soak` | `Printer-Only` | `printer_custom/custombeacon.cfg` | Wraps RatOS 2.1.3 native `USE_ADAPTIVE_HEATSOAK`, `RESET_HEATSOAK_SETTINGS`, `USE_NO_HEATSOAK`, `USE_FIXED_HEATSOAK`, `HEATSOAK_SETTINGS` |
 | `SETBEACON_PLA/PETG/ASA/AUTO`, `GETBEACON`, `SCANBEACON_PLA/ASA`, `ASA_PREHEAT`, `PLA_PREHEAT` | `Printer-Only` | `printer_custom/custombeacon.cfg` | Manual profile selection, inspection, and preheat presets (`chamber_heater`) |
 | `SET_PA`, `TIP_FORMING`, `DUMP_VARIABLES` | `Shared` / `Printer-Only` | `printer_custom/custommacros.cfg` | `_USER_START_PRINT` & slicer (`SET_PA`), manual tip tuning (`TIP_FORMING` with `chamber_heater`), console debug |
 | `[delayed_gcode gradual_cooldown]`, `DELAYED_COOLDOWN`, `stop_gradual`, `DRYING`, `HEAT_AND_WAIT`, `TURN_OFF_HEATERS_CUSTOM` | `Shared` / `Printer-Only` | `printer_custom/customutils.cfg` | `ROME_END_PRINT`, `buttons.cfg` (`!PG15` -> `DRYING`), UI; steps down `heater_bed` & `chamber_heater` |
@@ -239,9 +239,9 @@ Tags: **`ROME-Only`**, **`Shared`**, **`Printer-Only`**.
 2. **Initial Beacon Contact & Thermal Expansion Calibration (Clean Cold Nozzle, Unloaded):**
    - Run `BEACON_RATOS_CALIBRATE BED_TEMP=85 CHAMBER_TEMP=0` to create `[beacon model default]`, verify `BEACON_POKE_TEST`, and store `nozzle_expansion_coefficient_t0` in `ratos-variables.cfg`.
 3. **Build Paired Bed + Chamber Compensation Library (One-Click Mainsail Buttons):**
-   - Run `CALIBRATE_COMP_55_30` (PLA / TPU: `55°C` bed, `30°C` chamber -> saves `comp_55_30`).
-   - Run `CALIBRATE_COMP_80_40` (PETG / Nylon: `80°C` bed, `40°C` chamber -> saves `comp_80_40`).
-   - Run `CALIBRATE_COMP_110_55` (ABS / ASA / PC: `110°C` bed, `55°C` chamber -> saves `comp_110_55`).
+   - Run `CALIBRATE_COMP_PLA` (PLA / TPU: `55°C` bed, `30°C` chamber -> saves `comp_55_30`).
+   - Run `CALIBRATE_COMP_PETG` (PETG / Nylon: `80°C` bed, `40°C` chamber -> saves `comp_80_40`).
+   - Run `CALIBRATE_COMP_ASA` (ABS / ASA / PC: `110°C` bed, `55°C` chamber -> saves `comp_110_55`).
 4. **Build Multi-Profile Hotend PID Ladder & Optional Skew / Resonance Verification:**
    - Unload filament (`ROME_UNLOAD_ALL`) and click `CALIBRATE_PID_LADDER` in Mainsail (`PLA 215/100% -> PETG 245/40% -> ASA 265/0% -> ASA 265/25%`, saved directly to `ratos-variables.cfg` with zero Klipper restarts).
    - Re-verify or save `[skew_correction vcore_skew]` (`SKEW_BYPASS_NEXT_PRINT` + `SKEW_SAVE_MEASURED`) and `APPLY_INPUT_SHAPER` if mechanics changed.

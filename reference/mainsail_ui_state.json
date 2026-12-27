@@ -559,7 +559,7 @@
           },
           {
             "color": "group",
-            "name": "CALIBRATE_COMP_55_30",
+            "name": "CALIBRATE_COMP_PLA",
             "pos": 2,
             "showInPause": false,
             "showInPrinting": false,
@@ -567,7 +567,7 @@
           },
           {
             "color": "group",
-            "name": "CALIBRATE_COMP_80_40",
+            "name": "CALIBRATE_COMP_PETG",
             "pos": 3,
             "showInPause": false,
             "showInPrinting": false,
@@ -575,7 +575,7 @@
           },
           {
             "color": "group",
-            "name": "CALIBRATE_COMP_110_55",
+            "name": "CALIBRATE_COMP_ASA",
             "pos": 4,
             "showInPause": false,
             "showInPrinting": false,
@@ -745,7 +745,7 @@
           },
           {
             "color": "group",
-            "name": "TUNE_EXTRUDER_100MM",
+            "name": "TUNE_EXTRUDER_100",
             "pos": 8,
             "showInPause": true,
             "showInPrinting": false,
@@ -935,31 +935,21 @@
     "mode": "expert"
   },
   "presets": {
+    "cooldownGcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0\nTURN_OFF_HEATERS\nM107",
     "presets": {
-      "58accba9-151f-48b7-b92f-5a9bf03fd013": {
-        "gcode": "",
-        "name": "PLA",
+      "b213a001-5643-4f52-8213-000000000001": {
+        "gcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0",
+        "name": "ASA / ABS",
         "values": {
-          "extruder": {
+          "chamber_heater": {
             "bool": true,
             "type": "heater",
-            "value": "210"
+            "value": "55"
           },
-          "heater_bed": {
-            "bool": true,
-            "type": "heater",
-            "value": "60"
-          }
-        }
-      },
-      "6a0a0ce3-2696-418b-8bfd-433008370100": {
-        "gcode": "",
-        "name": "ABS",
-        "values": {
           "extruder": {
-            "bool": true,
+            "bool": false,
             "type": "heater",
-            "value": "250"
+            "value": "0"
           },
           "heater_bed": {
             "bool": true,
@@ -968,19 +958,45 @@
           }
         }
       },
-      "b20e19be-1d97-400b-91cc-8251d162ca0b": {
-        "gcode": "",
+      "b213a002-5643-4f52-8213-000000000002": {
+        "gcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0",
         "name": "PETG",
         "values": {
-          "extruder": {
+          "chamber_heater": {
             "bool": true,
             "type": "heater",
-            "value": "245"
+            "value": "40"
+          },
+          "extruder": {
+            "bool": false,
+            "type": "heater",
+            "value": "0"
           },
           "heater_bed": {
             "bool": true,
             "type": "heater",
-            "value": "80"
+            "value": "85"
+          }
+        }
+      },
+      "b213a003-5643-4f52-8213-000000000003": {
+        "gcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0",
+        "name": "PLA",
+        "values": {
+          "chamber_heater": {
+            "bool": true,
+            "type": "heater",
+            "value": "30"
+          },
+          "extruder": {
+            "bool": false,
+            "type": "heater",
+            "value": "0"
+          },
+          "heater_bed": {
+            "bool": true,
+            "type": "heater",
+            "value": "50"
           }
         }
       }

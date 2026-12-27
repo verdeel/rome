@@ -140,8 +140,9 @@ import sys
 import urllib.error
 import urllib.request
 
-# Toggleable in-helper Python debug flag (also enabled automatically when PowerShell passes is_debug="1")
+# Toggleable in-helper Python debug flags (also enabled automatically when PowerShell passes is_debug="1")
 DEBUG_mainsail_layout = False
+DEBUG_mainsail_presets = False
 
 REQUIRED_VIEWPORTS = ("mobile", "tablet", "desktop", "widescreen")
 VIEWPORT_LAYOUT_GROUPS = (
@@ -159,7 +160,46 @@ CUSTOM_TUNING_GROUP_IDS = (
 CUSTOM_TUNING_PANELS = tuple(f"macrogroup_{gid}" for gid in CUSTOM_TUNING_GROUP_IDS)
 EXPAND_REQUIRED_PANELS = ("webcam", "miniconsole", "toolhead-control", "miscellaneous", "machine-settings")
 OBSOLETE_LEGACY_PANELS = ("control", "tools")
+STALE_MACRO_BUTTON_NAMES = {
+    "CALIBRATE_COMP_55_30",
+    "CALIBRATE_COMP_80_40",
+    "CALIBRATE_COMP_110_55",
+    "TUNE_EXTRUDER_100MM",
+}
 VOLATILE_TOP_KEYS = ("gcodehistory",)
+
+CANONICAL_MAINSAIL_PRESETS = {
+    "cooldownGcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0\nTURN_OFF_HEATERS\nM107",
+    "presets": {
+        "b213a001-5643-4f52-8213-000000000001": {
+            "name": "ASA / ABS",
+            "gcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0",
+            "values": {
+                "chamber_heater": {"bool": True, "type": "heater", "value": "55"},
+                "extruder": {"bool": False, "type": "heater", "value": "0"},
+                "heater_bed": {"bool": True, "type": "heater", "value": "110"},
+            },
+        },
+        "b213a002-5643-4f52-8213-000000000002": {
+            "name": "PETG",
+            "gcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0",
+            "values": {
+                "chamber_heater": {"bool": True, "type": "heater", "value": "40"},
+                "extruder": {"bool": False, "type": "heater", "value": "0"},
+                "heater_bed": {"bool": True, "type": "heater", "value": "85"},
+            },
+        },
+        "b213a003-5643-4f52-8213-000000000003": {
+            "name": "PLA",
+            "gcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0",
+            "values": {
+                "chamber_heater": {"bool": True, "type": "heater", "value": "30"},
+                "extruder": {"bool": False, "type": "heater", "value": "0"},
+                "heater_bed": {"bool": True, "type": "heater", "value": "50"},
+            },
+        },
+    },
+}
 
 DEFAULT_WEBCAM_SPEC = {
     "name": "Webcam",
@@ -181,6 +221,34 @@ DEFAULT_WEBCAM_SPEC = {
 def dbg(step, msg):
     if DEBUG_mainsail_layout:
         print(f"[UI-DBG-{step:02d}] {msg}")
+
+
+def dbg_preset(step, msg):
+    if DEBUG_mainsail_presets:
+        print(f"[PRESET-DBG-{step:02d}] {msg}")
+
+
+def dump_presets_summary(presets_obj):
+    """Return a concise multi-line summary of Mainsail `presets` (cooldownGcode + each preset's
+    enabled/disabled heater targets and custom G-code) for console inspection."""
+    lines = []
+    cd_gcode = str(presets_obj.get("cooldownGcode", "")).replace("\n", " ; ")
+    lines.append(f"  cooldownGcode: {cd_gcode}")
+    p_map = presets_obj.get("presets", {})
+    if isinstance(p_map, dict):
+        for pid in sorted(p_map.keys()):
+            p = p_map[pid]
+            if not isinstance(p, dict):
+                continue
+            vals = p.get("values", {})
+            val_parts = []
+            for h_key in sorted(vals.keys()):
+                hv = vals[h_key]
+                state = f"{hv.get('value')}C" if hv.get("bool") else "off"
+                val_parts.append(f"{h_key}={state}")
+            g_str = str(p.get("gcode", "")).replace("\n", " ; ")
+            lines.append(f"  - {p.get('name', pid):<10} | {', '.join(val_parts)} | gcode='{g_str}'")
+    return "\n".join(lines)
 
 
 def dump_layout_columns(dashboard_sec):
@@ -485,7 +553,11 @@ def apply_groups_and_normalize(root, desired_payload, apply_layout=False):
         if not isinstance(grp, dict):
             macrogroups.pop(gid, None)
             continue
-        grp["macros"] = normalize_object_list(grp.get("macros"), "name")
+        cleaned_macros = [
+            m for m in normalize_object_list(grp.get("macros"), "name")
+            if str(m.get("name", "")).strip() not in STALE_MACRO_BUTTON_NAMES
+        ]
+        grp["macros"] = cleaned_macros
 
     for gid in upserted_ids:
         grp = macrogroups[gid]
@@ -558,6 +630,14 @@ def apply_groups_and_normalize(root, desired_payload, apply_layout=False):
 
     extruder_view["showPressureAdvance"] = False
     extruder_view["showFirmwareRetraction"] = False
+
+    # 4. Upsert canonical Bed + Chamber Preheat Presets and cooldownGcode (replacing stock PLA/PETG/ABS)
+    prev_presets = root.get("presets", {})
+    prev_count = len(prev_presets.get("presets", {})) if isinstance(prev_presets, dict) and isinstance(prev_presets.get("presets"), dict) else 0
+    root["presets"] = json.loads(json.dumps(CANONICAL_MAINSAIL_PRESETS))
+    if DEBUG_mainsail_presets:
+        dbg_preset(1, f"Replaced {prev_count} existing preset(s) with {len(CANONICAL_MAINSAIL_PRESETS['presets'])} canonical bed+chamber preset(s).")
+        dbg_preset(2, "Canonical Mainsail presets summary:\n" + dump_presets_summary(root["presets"]))
 
     return root, summaries
 
@@ -738,11 +818,16 @@ def verify_raw_post_payload(raw_json, expected_key, verify_canonical_layout=Fals
         for gid, grp in mgs.items():
             if not isinstance(grp, dict) or not isinstance(grp.get("macros"), list):
                 fail(f"macros.macrogroups.{gid}.macros is not a JSON array [].")
+            for m in grp["macros"]:
+                if isinstance(m, dict) and str(m.get("name", "")).strip() in STALE_MACRO_BUTTON_NAMES:
+                    fail(f"Stale macro button '{m.get('name')}' still present in macrogroup '{gid}'.")
         beacon_grp = mgs.get("b2130001-5643-4f52-8213-000000000001")
         if isinstance(beacon_grp, dict):
             b_names = {m.get("name") for m in beacon_grp.get("macros", []) if isinstance(m, dict)}
-            if "SYSTEM_STATUS" not in b_names:
-                fail("Missing SYSTEM_STATUS button in Beacon & Heat Soak.")
+            req_beacon = {"SYSTEM_STATUS", "CALIBRATE_COMP_PLA", "CALIBRATE_COMP_PETG", "CALIBRATE_COMP_ASA"}
+            missing_b = sorted(req_beacon - b_names)
+            if missing_b:
+                fail(f"Missing required button(s) in Beacon & Heat Soak: {', '.join(missing_b)}")
         thermal_grp = mgs.get("b2130002-5643-4f52-8213-000000000002")
         if isinstance(thermal_grp, dict):
             names = {m.get("name") for m in thermal_grp.get("macros", []) if isinstance(m, dict)}
@@ -755,10 +840,54 @@ def verify_raw_post_payload(raw_json, expected_key, verify_canonical_layout=Fals
                 "PID_PROFILE_STATUS",
                 "CLEAN_NOZZLE_BAKEOUT",
                 "ROME_COLD_PULL",
+                "TUNE_EXTRUDER_100",
             }
             missing_btns = sorted(required_thermal_btns - names)
             if missing_btns:
                 fail(f"Missing required button(s) in Thermal & Extruder Tuning: {', '.join(missing_btns)}")
+
+    elif expected_key == "presets":
+        if not isinstance(val, dict):
+            fail("presets value must be a JSON object.")
+        expected_cd = "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0\nTURN_OFF_HEATERS\nM107"
+        if val.get("cooldownGcode") != expected_cd:
+            fail(f"presets.cooldownGcode mismatch: {val.get('cooldownGcode')!r}")
+        p_map = val.get("presets")
+        if not isinstance(p_map, dict) or len(p_map) != 3:
+            fail(f"presets.presets must contain exactly 3 presets (found {len(p_map) if isinstance(p_map, dict) else type(p_map)}).")
+        expected_specs = {
+            "ASA / ABS": ("110", "55"),
+            "PETG": ("85", "40"),
+            "PLA": ("50", "30"),
+        }
+        seen_names = []
+        for pid in sorted(p_map.keys()):
+            p = p_map[pid]
+            if not isinstance(p, dict):
+                fail(f"Preset '{pid}' is not a JSON object.")
+            p_name = p.get("name")
+            seen_names.append(p_name)
+            if p_name not in expected_specs:
+                fail(f"Unexpected preset name '{p_name}'.")
+            if p.get("gcode") != "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0":
+                fail(f"Preset '{p_name}' gcode must cancel gradual_cooldown (got {p.get('gcode')!r}).")
+            vals = p.get("values")
+            if not isinstance(vals, dict):
+                fail(f"Preset '{p_name}' values must be a JSON object.")
+            for h_key in vals.keys():
+                if " " in h_key or h_key.startswith("heater_generic"):
+                    fail(f"Preset '{p_name}' contains invalid prefixed heater key '{h_key}' (must be short name 'chamber_heater').")
+            exp_bed, exp_chm = expected_specs[p_name]
+            if vals.get("heater_bed") != {"bool": True, "type": "heater", "value": exp_bed}:
+                fail(f"Preset '{p_name}' heater_bed mismatch: {vals.get('heater_bed')}")
+            if vals.get("chamber_heater") != {"bool": True, "type": "heater", "value": exp_chm}:
+                fail(f"Preset '{p_name}' chamber_heater mismatch: {vals.get('chamber_heater')}")
+            ext_v = vals.get("extruder")
+            if not isinstance(ext_v, dict) or ext_v.get("bool") is not False:
+                fail(f"Preset '{p_name}' extruder must be disabled (bool=false), got {ext_v}.")
+        if seen_names != ["ASA / ABS", "PETG", "PLA"]:
+            fail(f"Preset order mismatch: expected ['ASA / ABS', 'PETG', 'PLA'], got {seen_names}.")
+        dbg_preset(3, f"Pre-POST raw JSON verification passed for presets ({', '.join(seen_names)} + cooldownGcode).")
 
     elif expected_key == "view":
         if not isinstance(val, dict):
@@ -888,12 +1017,13 @@ def ensure_moonraker_webcam(active_base, webcams_json_path, is_dry_run):
 
 
 def main():
-    global DEBUG_mainsail_layout
+    global DEBUG_mainsail_layout, DEBUG_mainsail_presets
     clean_host = sys.argv[1]
     mode = sys.argv[2]
     is_dry_run = sys.argv[3] == "1"
     if sys.argv[4] == "1":
         DEBUG_mainsail_layout = True
+        DEBUG_mainsail_presets = True
     groups_json_path = sys.argv[5]
     ui_state_json_path = sys.argv[6]
     webcams_json_path = sys.argv[7]
@@ -1007,7 +1137,7 @@ def main():
     if mode == "full_restore" or seeded_from_theme:
         keys_to_write = list(normalized_root.keys())
     else:
-        keys_to_write = ["macros", "dashboard", "view"]
+        keys_to_write = ["macros", "dashboard", "view", "presets"]
 
     verified_payloads = []
     for top_key in keys_to_write:
@@ -1052,6 +1182,7 @@ def main():
     for item in summaries:
         print(f"  [{item['color']}] {item['name']:<28} ({item['count']:>2} buttons)")
     print("  [extruder] showPressureAdvance=false, showFirmwareRetraction=false")
+    print("  [presets]  ASA / ABS (110/55C) | PETG (85/40C) | PLA (50/30C) | extruder=off | cooldownGcode set")
     if should_apply_layout:
         print(
             "  [layout]   webcam top-right [0] | temperature -> miniconsole | toolhead+extruder -> tuning groups | "
