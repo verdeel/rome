@@ -1049,10 +1049,12 @@
           "temperature": true
         },
         "heater_generic Dryer_heater": {
-          "color": "#F26C05"
+          "color": "#F26C05",
+          "power": true
         },
         "heater_generic chamber_heater": {
-          "color": "#D9DE0F"
+          "color": "#D9DE0F",
+          "power": true
         },
         "temperature_sensor Octopus_V1": {
           "1_F446": {
