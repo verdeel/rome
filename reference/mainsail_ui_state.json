@@ -29,15 +29,7 @@
         "visible": true
       },
       {
-        "name": "macrogroup_b2130001-5643-4f52-8213-000000000001",
-        "visible": true
-      },
-      {
         "name": "macrogroup_b2130002-5643-4f52-8213-000000000002",
-        "visible": true
-      },
-      {
-        "name": "macrogroup_b2130003-5643-4f52-8213-000000000003",
         "visible": true
       },
       {
@@ -50,6 +42,30 @@
       },
       {
         "name": "miscellaneous",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_5752c70d-d04e-4d3b-a775-c7536704806b",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_80a09b03-74ed-4256-a255-4075dfd7e92b",
+        "visible": false
+      },
+      {
+        "name": "macrogroup_900d9140-9b24-4c9e-a022-f75c68f287f2",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130003-5643-4f52-8213-000000000003",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_301c19bd-632e-41d1-a8ea-3b131eccbfa0",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_e948fe60-88b9-4f8b-9ccd-c28fa357926b",
         "visible": true
       }
     ],
@@ -67,23 +83,7 @@
         "visible": true
       },
       {
-        "name": "macrogroup_5752c70d-d04e-4d3b-a775-c7536704806b",
-        "visible": true
-      },
-      {
-        "name": "macrogroup_80a09b03-74ed-4256-a255-4075dfd7e92b",
-        "visible": false
-      },
-      {
-        "name": "macrogroup_900d9140-9b24-4c9e-a022-f75c68f287f2",
-        "visible": true
-      },
-      {
-        "name": "macrogroup_301c19bd-632e-41d1-a8ea-3b131eccbfa0",
-        "visible": true
-      },
-      {
-        "name": "macrogroup_e948fe60-88b9-4f8b-9ccd-c28fa357926b",
+        "name": "macrogroup_b2130001-5643-4f52-8213-000000000001",
         "visible": true
       },
       {
@@ -273,6 +273,10 @@
         "visible": true
       },
       {
+        "name": "macrogroup_b2130003-5643-4f52-8213-000000000003",
+        "visible": true
+      },
+      {
         "name": "macrogroup_301c19bd-632e-41d1-a8ea-3b131eccbfa0",
         "visible": true
       },
@@ -288,6 +292,10 @@
       },
       {
         "name": "miniconsole",
+        "visible": true
+      },
+      {
+        "name": "macrogroup_b2130001-5643-4f52-8213-000000000001",
         "visible": true
       },
       {
@@ -309,15 +317,7 @@
         "visible": true
       },
       {
-        "name": "macrogroup_b2130001-5643-4f52-8213-000000000001",
-        "visible": true
-      },
-      {
         "name": "macrogroup_b2130002-5643-4f52-8213-000000000002",
-        "visible": true
-      },
-      {
-        "name": "macrogroup_b2130003-5643-4f52-8213-000000000003",
         "visible": true
       },
       {

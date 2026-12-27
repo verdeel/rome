@@ -159,7 +159,15 @@ CUSTOM_TUNING_GROUP_IDS = (
     "b2130004-5643-4f52-8213-000000000004",
 )
 CUSTOM_TUNING_PANELS = tuple(f"macrogroup_{gid}" for gid in CUSTOM_TUNING_GROUP_IDS)
-EXPAND_REQUIRED_PANELS = ("webcam", "miniconsole", "toolhead-control", "miscellaneous", "machine-settings")
+EXPAND_REQUIRED_PANELS = (
+    "webcam",
+    "miniconsole",
+    "toolhead-control",
+    "miscellaneous",
+    "machine-settings",
+    "macrogroup_b2130001-5643-4f52-8213-000000000001",
+    "macrogroup_b2130003-5643-4f52-8213-000000000003",
+)
 OBSOLETE_LEGACY_PANELS = ("control", "tools")
 STALE_MACRO_BUTTON_NAMES = {
     "CALIBRATE_COMP_55_30",
@@ -354,20 +362,57 @@ def strip_volatile_noise(root):
         console_sec.pop("commandHistory", None)
 
 
-def apply_canonical_dashboard_layout(dashboard_sec, valid_macrogroup_ids):
+def resolve_macrogroup_panel_by_name(macrogroups, target_display_name):
+    """Resolve a Mainsail `macrogroup_<uuid>` panel ID by case-insensitive display name."""
+    needle = target_display_name.strip().lower()
+    if not isinstance(macrogroups, dict):
+        return None
+    for gid in sorted(macrogroups.keys()):
+        grp = macrogroups[gid]
+        if isinstance(grp, dict) and str(grp.get("name", "")).strip().lower() == needle:
+            return f"macrogroup_{gid}"
+    return None
+
+
+def apply_canonical_dashboard_layout(dashboard_sec, macrogroups):
     """Rearrange Mainsail v2.20.0 Dashboard columns deterministically across all 4 viewports:
       - `webcam` (`visible: true`) at index 0 (top) of rightmost column (`desktopLayout2`,
         `widescreenLayout3`, `tabletLayout2`) and top of `mobileLayout`.
       - `miniconsole` (`visible: true`) immediately below `temperature` (`visible: true`) in the same column.
-      - `toolhead-control` (`visible: true`) + `extruder-control` (`visible: true`) directly above the 4 custom
-        calibration/tuning `macrogroup_*` panels (`Beacon & Heat Soak`, `Thermal & Extruder Tuning`,
-        `Input Shaper & Belts`, `Skew Calibration`).
-      - Mobile 2-column (`tabletLayout1..2`): `miscellaneous` (`visible: true`) immediately above
-        `toolhead-control` in the same column (`index(miscellaneous) == index(toolhead-control) - 1`).
-      - PC Browser (`desktopLayout1..2`, `widescreenLayout1..3`): `machine-settings` (`visible: true`) at the
-        bottom (index `-1`) of whichever column contains `miniconsole`.
-      - Strip `webcam`, `miniconsole`, `toolhead-control`, `miscellaneous`, and `machine-settings` from
-        `dashboard.nonExpandPanels` and guarantee zero duplicate panel names across columns within any viewport."""
+      - PC Browser Column 2 (`widescreenLayout2`, `desktopLayout2`): `Beacon & Heat Soak` (`visible: true`)
+        placed directly between `miniconsole` and `machine-settings` (index -1).
+      - PC Browser Column 1 (`widescreenLayout1`, `desktopLayout1`): `Input Shaper & Tuning` (if present) and
+        `Input Shaper & Belts` (`visible: true`) placed directly between `Calibration` and `Debug` in that order.
+      - PC Browser `toolhead-control` + `extruder-control`: above remaining tuning groups (`Thermal & Extruder Tuning`,
+        `Skew Calibration`).
+      - Mobile / Tablet (`tabletLayout1..2`, `mobileLayout`): preserved unchanged (`miscellaneous` immediately above
+        `toolhead-control`, all 4 tuning groups below `extruder-control`).
+      - Un-collapse required panels in `dashboard.nonExpandPanels` and guarantee zero duplicate panels per viewport."""
+    valid_macrogroup_ids = set(macrogroups.keys()) if isinstance(macrogroups, dict) else set()
+    if DEBUG_mainsail_layout and isinstance(macrogroups, dict):
+        mg_lines = [
+            f"  macrogroup_{gid} -> '{macrogroups[gid].get('name', '')}'"
+            for gid in sorted(macrogroups.keys())
+            if isinstance(macrogroups[gid], dict)
+        ]
+        dbg(7, f"Resolved {len(mg_lines)} macrogroup(s):\n" + "\n".join(mg_lines))
+
+    beacon_panel = resolve_macrogroup_panel_by_name(macrogroups, "Beacon & Heat Soak") or CUSTOM_TUNING_PANELS[0]
+    thermal_panel = resolve_macrogroup_panel_by_name(macrogroups, "Thermal & Extruder Tuning") or CUSTOM_TUNING_PANELS[1]
+    shaper_tuning_panel = resolve_macrogroup_panel_by_name(macrogroups, "Input Shaper & Tuning")
+    shaper_belts_panel = resolve_macrogroup_panel_by_name(macrogroups, "Input Shaper & Belts") or CUSTOM_TUNING_PANELS[2]
+    skew_panel = resolve_macrogroup_panel_by_name(macrogroups, "Skew Calibration") or CUSTOM_TUNING_PANELS[3]
+    cal_panel = resolve_macrogroup_panel_by_name(macrogroups, "Calibration")
+    debug_panel = resolve_macrogroup_panel_by_name(macrogroups, "Debug")
+
+    if DEBUG_mainsail_layout and shaper_tuning_panel is None:
+        dbg(
+            8,
+            "Note: 'Input Shaper & Tuning' macrogroup does not exist (only 'Thermal & Extruder Tuning' "
+            f"[{thermal_panel}] and 'Input Shaper & Belts' [{shaper_belts_panel}] exist); placing 'Input Shaper & Belts' "
+            f"between 'Calibration' [{cal_panel}] and 'Debug' [{debug_panel}] in PC Column 1.",
+        )
+
     # Collect existing visibility preferences for non-mandatory secondary panels (e.g. Chamber visible=false)
     vis_map = {}
     extra_panels = []
@@ -384,6 +429,7 @@ def apply_canonical_dashboard_layout(dashboard_sec, valid_macrogroup_ids):
         "tabletLayout2",
         "mobileLayout",
     )
+    pc_col1_between_panels = [p for p in (shaper_tuning_panel, shaper_belts_panel) if p]
     core_placed = {
         "webcam",
         "temperature",
@@ -395,6 +441,7 @@ def apply_canonical_dashboard_layout(dashboard_sec, valid_macrogroup_ids):
         "machine-settings",
         "miscellaneous",
         *CUSTOM_TUNING_PANELS,
+        *pc_col1_between_panels,
         *OBSOLETE_LEGACY_PANELS,
     }
 
@@ -424,56 +471,89 @@ def apply_canonical_dashboard_layout(dashboard_sec, valid_macrogroup_ids):
             vis = bool(vis_map.get(name, True))
         return {"name": name, "visible": vis}
 
-    tuning_entries = [p_item(tp, True) for tp in CUSTOM_TUNING_PANELS]
+    tuning_entries_all = [p_item(tp, True) for tp in CUSTOM_TUNING_PANELS]
+    pc_remaining_tuning = [
+        p_item(tp, True)
+        for tp in (thermal_panel, skew_panel)
+        if tp and tp != beacon_panel and tp not in pc_col1_between_panels
+    ]
     extra_entries = [p_item(ep) for ep in extra_panels]
 
-    # 1. Desktop (2 columns: desktopLayout1 [left], desktopLayout2 [rightmost, contains miniconsole])
-    #    Place `machine-settings` (visible=True) at index -1 (bottom) of the `miniconsole` column.
+    # Build PC Column 1 secondary list with [Input Shaper & Tuning (if present), Input Shaper & Belts]
+    # placed directly between Calibration and Debug in that exact order.
+    pc_col1_extras = []
+    between_entries = [p_item(bp, True) for bp in pc_col1_between_panels]
+    if cal_panel and debug_panel and cal_panel in extra_panels and debug_panel in extra_panels:
+        for ep in extra_panels:
+            if ep == debug_panel:
+                continue
+            pc_col1_extras.append(p_item(ep))
+            if ep == cal_panel:
+                pc_col1_extras.extend(dict(x) for x in between_entries)
+                pc_col1_extras.append(p_item(debug_panel))
+    elif cal_panel and cal_panel in extra_panels:
+        for ep in extra_panels:
+            pc_col1_extras.append(p_item(ep))
+            if ep == cal_panel:
+                pc_col1_extras.extend(dict(x) for x in between_entries)
+    elif debug_panel and debug_panel in extra_panels:
+        for ep in extra_panels:
+            if ep == debug_panel:
+                pc_col1_extras.extend(dict(x) for x in between_entries)
+            pc_col1_extras.append(p_item(ep))
+    else:
+        pc_col1_extras = [dict(x) for x in extra_entries] + [dict(x) for x in between_entries]
+
+    # 1. Desktop (2 columns: desktopLayout1 [Col 1], desktopLayout2 [Col 2])
+    #    - Col 2: miniconsole -> Beacon & Heat Soak -> machine-settings (bottom)
+    #    - Col 1: Calibration -> [Input Shaper & Tuning,] Input Shaper & Belts -> Debug
     dashboard_sec["desktopLayout1"] = [
         p_item("zoffset", True),
         p_item("toolhead-control", True),
         p_item("extruder-control", True),
-        *tuning_entries,
+        *[dict(x) for x in pc_remaining_tuning],
         p_item("printsettings"),
         p_item("miscellaneous"),
+        *[dict(x) for x in pc_col1_extras],
     ]
     dashboard_sec["desktopLayout2"] = [
         p_item("webcam", True),
         p_item("temperature", True),
         p_item("miniconsole", True),
-        *extra_entries,
+        p_item(beacon_panel, True),
         p_item("machine-settings", True),
     ]
 
-    # 2. Widescreen (3 columns: widescreenLayout1 [left], widescreenLayout2 [center, contains miniconsole],
-    #    widescreenLayout3 [rightmost])
-    #    Place `machine-settings` (visible=True) at index -1 (bottom) of the `miniconsole` column.
+    # 2. Widescreen (3 columns: widescreenLayout1 [Col 1], widescreenLayout2 [Col 2], widescreenLayout3 [Col 3])
+    #    - Col 1: Calibration -> [Input Shaper & Tuning,] Input Shaper & Belts -> Debug
+    #    - Col 2: temperature -> miniconsole -> Beacon & Heat Soak -> machine-settings (bottom)
+    #    - Col 3: webcam -> toolhead-control -> extruder-control -> remaining tuning groups
     dashboard_sec["widescreenLayout1"] = [
         p_item("zoffset", True),
         p_item("printsettings"),
         p_item("miscellaneous"),
-        *[dict(x) for x in extra_entries],
+        *[dict(x) for x in pc_col1_extras],
     ]
     dashboard_sec["widescreenLayout2"] = [
         p_item("temperature", True),
         p_item("miniconsole", True),
+        p_item(beacon_panel, True),
         p_item("machine-settings", True),
     ]
     dashboard_sec["widescreenLayout3"] = [
         p_item("webcam", True),
         p_item("toolhead-control", True),
         p_item("extruder-control", True),
-        *[dict(x) for x in tuning_entries],
+        *[dict(x) for x in pc_remaining_tuning],
     ]
 
-    # 3. Tablet / Mobile 2-Column (tabletLayout1 [left], tabletLayout2 [rightmost])
-    #    Place `miscellaneous` (visible=True) immediately above `toolhead-control` in the same column.
+    # 3. Tablet / Mobile 2-Column (preserved unchanged)
     dashboard_sec["tabletLayout1"] = [
         p_item("zoffset", True),
         p_item("miscellaneous", True),
         p_item("toolhead-control", True),
         p_item("extruder-control", True),
-        *[dict(x) for x in tuning_entries],
+        *[dict(x) for x in tuning_entries_all],
         p_item("printsettings"),
         p_item("machine-settings"),
     ]
@@ -484,7 +564,7 @@ def apply_canonical_dashboard_layout(dashboard_sec, valid_macrogroup_ids):
         *[dict(x) for x in extra_entries],
     ]
 
-    # 4. Mobile (1 column: mobileLayout)
+    # 4. Mobile 1-Column (preserved unchanged)
     dashboard_sec["mobileLayout"] = [
         p_item("webcam", True),
         p_item("temperature", True),
@@ -493,25 +573,21 @@ def apply_canonical_dashboard_layout(dashboard_sec, valid_macrogroup_ids):
         p_item("miscellaneous", True),
         p_item("toolhead-control", True),
         p_item("extruder-control", True),
-        *[dict(x) for x in tuning_entries],
+        *[dict(x) for x in tuning_entries_all],
         p_item("printsettings"),
         p_item("machine-settings"),
         *[dict(x) for x in extra_entries],
     ]
 
     # Un-collapse required panels in dashboard.nonExpandPanels
+    expand_set = set(EXPAND_REQUIRED_PANELS) | {beacon_panel} | set(pc_col1_between_panels)
     nep = dashboard_sec.get("nonExpandPanels")
     if isinstance(nep, dict):
         for vp in list(nep.keys()):
-            nep[vp] = [x for x in normalize_string_list(nep.get(vp)) if x not in EXPAND_REQUIRED_PANELS]
+            nep[vp] = [x for x in normalize_string_list(nep.get(vp)) if x not in expand_set]
 
     if DEBUG_mainsail_layout:
-        dbg(
-            7,
-            "Applied canonical Dashboard layout across desktop, widescreen, tablet, and mobile "
-            f"(extra secondary macrogroups preserved: {len(extra_entries)}).",
-        )
-        dbg(8, "Final ordered Dashboard columns:\n" + dump_layout_columns(dashboard_sec))
+        dbg(9, "Final ordered Dashboard columns:\n" + dump_layout_columns(dashboard_sec))
 
 
 def apply_groups_and_normalize(root, desired_payload, apply_layout=False):
@@ -613,7 +689,7 @@ def apply_groups_and_normalize(root, desired_payload, apply_layout=False):
             dashboard_sec[d_key] = normalize_object_list(dashboard_sec.get(d_key), "name")
 
     if apply_layout:
-        apply_canonical_dashboard_layout(dashboard_sec, set(macrogroups.keys()))
+        apply_canonical_dashboard_layout(dashboard_sec, macrogroups)
     else:
         # -GroupsOnly mode: preserve manual Dashboard panel positions; append only if absent across viewport
         for default_col, viewport_cols in VIEWPORT_LAYOUT_GROUPS:
@@ -672,11 +748,22 @@ def apply_groups_and_normalize(root, desired_payload, apply_layout=False):
     return root, summaries
 
 
-def verify_canonical_dashboard_layout(val):
+def verify_canonical_dashboard_layout(val, macrogroups=None):
     """Strictly verify all viewport uniqueness and relative panel ordering invariants."""
+    beacon_panel = resolve_macrogroup_panel_by_name(macrogroups, "Beacon & Heat Soak") or CUSTOM_TUNING_PANELS[0]
+    thermal_panel = resolve_macrogroup_panel_by_name(macrogroups, "Thermal & Extruder Tuning") or CUSTOM_TUNING_PANELS[1]
+    shaper_tuning_panel = resolve_macrogroup_panel_by_name(macrogroups, "Input Shaper & Tuning")
+    shaper_belts_panel = resolve_macrogroup_panel_by_name(macrogroups, "Input Shaper & Belts") or CUSTOM_TUNING_PANELS[2]
+    skew_panel = resolve_macrogroup_panel_by_name(macrogroups, "Skew Calibration") or CUSTOM_TUNING_PANELS[3]
+    cal_panel = resolve_macrogroup_panel_by_name(macrogroups, "Calibration")
+    debug_panel = resolve_macrogroup_panel_by_name(macrogroups, "Debug")
+
+    pc_col1_between = [p for p in (shaper_tuning_panel, shaper_belts_panel) if p]
+    req_expanded = set(EXPAND_REQUIRED_PANELS) | {beacon_panel} | set(pc_col1_between)
+
     nep = val.get("nonExpandPanels", {})
     for vp, items in nep.items():
-        for panel in EXPAND_REQUIRED_PANELS:
+        for panel in req_expanded:
             if panel in items:
                 fail(f"Panel '{panel}' must not be collapsed in dashboard.nonExpandPanels.{vp}.")
 
@@ -724,8 +811,9 @@ def verify_canonical_dashboard_layout(val):
         if temp_loc is None:
             fail(f"'temperature' panel missing in viewport '{vp_name}'.")
 
-        # 3. toolhead-control (+ extruder-control alongside) strictly above the 4 custom calibration macrogroups
+        # 3. toolhead-control (+ extruder-control alongside) above tuning panels in its column
         th_loc = None
+        expected_th_tuning = CUSTOM_TUNING_PANELS if vp_name in ("tablet", "mobile") else (thermal_panel, skew_panel)
         for col in cols:
             names = [e.get("name") for e in val[col]]
             if "toolhead-control" in names:
@@ -736,7 +824,7 @@ def verify_canonical_dashboard_layout(val):
                     fail(f"'extruder-control' must sit right alongside 'toolhead-control' in dashboard.{col}.")
                 if val[col][th_idx + 1].get("visible") is not True:
                     fail(f"'extruder-control' must be visible in dashboard.{col}.")
-                for tp in CUSTOM_TUNING_PANELS:
+                for tp in expected_th_tuning:
                     if tp not in names:
                         fail(f"Custom calibration panel '{tp}' must share column dashboard.{col} with 'toolhead-control'.")
                     tp_idx = names.index(tp)
@@ -762,17 +850,40 @@ def verify_canonical_dashboard_layout(val):
             if val[th_col][misc_idx].get("visible") is not True:
                 fail(f"tabletLayout: 'miscellaneous' must be visible in dashboard.{th_col}.")
 
-        # 5. Desktop & Widescreen: machine-settings at bottom (index -1) of the miniconsole column
+        # 5. Desktop & Widescreen:
+        #    - Col 2 (miniconsole col): miniconsole -> Beacon & Heat Soak -> machine-settings (index -1)
+        #    - Col 1: Calibration -> [Input Shaper & Tuning,] Input Shaper & Belts -> Debug
         if vp_name in ("desktop", "widescreen"):
             mc_col = temp_loc[0]
             mc_entries = val[mc_col]
-            if not mc_entries or mc_entries[-1].get("name") != "machine-settings":
+            mc_names = [e.get("name") for e in mc_entries]
+            mc_idx = mc_names.index("miniconsole")
+            if mc_idx + 2 >= len(mc_entries) or mc_names[mc_idx + 1] != beacon_panel or mc_names[mc_idx + 2] != "machine-settings":
                 fail(
-                    f"{vp_name}: 'machine-settings' must be at index -1 (bottom) of miniconsole column "
-                    f"dashboard.{mc_col} (found {[e.get('name') for e in mc_entries]})."
+                    f"{vp_name}: '{beacon_panel}' must sit directly between 'miniconsole' and 'machine-settings' "
+                    f"in dashboard.{mc_col} (found {mc_names})."
                 )
-            if mc_entries[-1].get("visible") is not True:
-                fail(f"{vp_name}: 'machine-settings' must be visible in dashboard.{mc_col}.")
+            if mc_entries[mc_idx + 1].get("visible") is not True:
+                fail(f"{vp_name}: '{beacon_panel}' must be visible in dashboard.{mc_col}.")
+            if mc_entries[-1].get("name") != "machine-settings" or mc_entries[-1].get("visible") is not True:
+                fail(f"{vp_name}: 'machine-settings' must be visible at index -1 of dashboard.{mc_col}.")
+
+            col1 = cols[0]
+            col1_entries = val[col1]
+            col1_names = [e.get("name") for e in col1_entries]
+            if cal_panel and debug_panel and cal_panel in col1_names and debug_panel in col1_names:
+                c_idx = col1_names.index(cal_panel)
+                d_idx = col1_names.index(debug_panel)
+                actual_between = col1_names[c_idx + 1 : d_idx]
+                if actual_between != pc_col1_between:
+                    fail(
+                        f"{vp_name}: expected {pc_col1_between} directly between Calibration and Debug "
+                        f"in dashboard.{col1} (found {actual_between}; full col={col1_names})."
+                    )
+                for bp in pc_col1_between:
+                    bp_idx = col1_names.index(bp)
+                    if col1_entries[bp_idx].get("visible") is not True:
+                        fail(f"{vp_name}: '{bp}' must be visible in dashboard.{col1}.")
 
 
 def build_and_verify_raw_payload(root, top_key, verify_canonical_layout=False):
@@ -785,11 +896,12 @@ def build_and_verify_raw_payload(root, top_key, verify_canonical_layout=False):
         "value": root[top_key],
     }
     raw_json = json.dumps(envelope, separators=(",", ":"), ensure_ascii=False)
-    verify_raw_post_payload(raw_json, top_key, verify_canonical_layout=verify_canonical_layout)
+    macrogroups = root.get("macros", {}).get("macrogroups") if isinstance(root.get("macros"), dict) else None
+    verify_raw_post_payload(raw_json, top_key, verify_canonical_layout=verify_canonical_layout, macrogroups=macrogroups)
     return raw_json
 
 
-def verify_raw_post_payload(raw_json, expected_key, verify_canonical_layout=False):
+def verify_raw_post_payload(raw_json, expected_key, verify_canonical_layout=False, macrogroups=None):
     if not isinstance(raw_json, str) or not raw_json.strip():
         fail(f"Serialized JSON payload for '{expected_key}' is empty.")
 
@@ -826,7 +938,7 @@ def verify_raw_post_payload(raw_json, expected_key, verify_canonical_layout=Fals
                 if f'"{k}":[' not in raw_json or f'"{k}":{{}}' in raw_json:
                     fail(f"Raw JSON verification failed for dashboard.{k}.")
         if verify_canonical_layout:
-            verify_canonical_dashboard_layout(val)
+            verify_canonical_dashboard_layout(val, macrogroups=macrogroups)
 
     elif expected_key == "macros":
         if not isinstance(val, dict):
@@ -1010,19 +1122,19 @@ def ensure_moonraker_webcam(active_base, webcams_json_path, is_dry_run):
             existing_list = m_data["result"].get("webcams", [])
         elif isinstance(m_data, dict) and isinstance(m_data.get("webcams"), list):
             existing_list = m_data["webcams"]
-        dbg(11, f"Loaded {len(existing_list)} mock Moonraker webcam(s) from '{mock_webcams_path}'.")
+        dbg(12, f"Loaded {len(existing_list)} mock Moonraker webcam(s) from '{mock_webcams_path}'.")
     elif not is_dry_run and active_base:
         w_status, w_resp = http_get_json(f"{active_base}/server/webcams/list", timeout_sec=10)
         if w_status == 200 and isinstance(w_resp, dict) and isinstance(w_resp.get("result"), dict):
             existing_list = w_resp["result"].get("webcams", [])
-        dbg(11, f"Fetched {len(existing_list)} existing webcam(s) from '{active_base}/server/webcams/list'.")
+        dbg(12, f"Fetched {len(existing_list)} existing webcam(s) from '{active_base}/server/webcams/list'.")
     else:
-        dbg(11, "DryRun webcam check (simulating 0 enabled webcams to verify POST payload).")
+        dbg(12, "DryRun webcam check (simulating 0 enabled webcams to verify POST payload).")
 
     enabled_cams = [w for w in existing_list if isinstance(w, dict) and w.get("enabled") is True]
     if enabled_cams:
         cam_names = ", ".join(str(w.get("name", "webcam")) for w in enabled_cams)
-        dbg(12, f"Enabled webcam already present ({cam_names}); skipping POST /server/webcams/item.")
+        dbg(13, f"Enabled webcam already present ({cam_names}); skipping POST /server/webcams/item.")
         return f"already enabled ({cam_names})"
 
     # Reuse uid if a disabled database-backed entry matches name or stream_url
@@ -1039,7 +1151,7 @@ def ensure_moonraker_webcam(active_base, webcams_json_path, is_dry_run):
 
     raw_webcam_json, verified_cam = build_and_verify_webcam_post_payload(desired_spec, existing_uid=reuse_uid)
     dbg(
-        12,
+        13,
         f"Verified webcam POST payload from {spec_source} (name='{verified_cam['name']}', "
         f"stream='{verified_cam['stream_url']}', uid={reuse_uid or 'new'}).",
     )
@@ -1049,7 +1161,7 @@ def ensure_moonraker_webcam(active_base, webcams_json_path, is_dry_run):
 
     if not is_dry_run and active_base:
         http_post_raw_json(f"{active_base}/server/webcams/item", raw_webcam_json, timeout_sec=10)
-        dbg(13, f"Registered/upserted webcam '{verified_cam['name']}' via POST {active_base}/server/webcams/item.")
+        dbg(14, f"Registered/upserted webcam '{verified_cam['name']}' via POST {active_base}/server/webcams/item.")
         return f"registered '{verified_cam['name']}' ({verified_cam['stream_url']}) [{spec_source}]"
 
     return f"verified dry-run upsert '{verified_cam['name']}' ({verified_cam['stream_url']}) [{spec_source}]"
@@ -1172,7 +1284,7 @@ def main():
         formatted_state = json.dumps(normalized_root, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
         with open(write_snapshot_target, "w", encoding="utf-8", newline="\n") as wf:
             wf.write(formatted_state)
-        dbg(14, f"Wrote sorted normalized UI state snapshot to '{write_snapshot_target}'.")
+        dbg(15, f"Wrote sorted normalized UI state snapshot to '{write_snapshot_target}'.")
 
     if mode == "full_restore" or seeded_from_theme:
         keys_to_write = list(normalized_root.keys())
@@ -1189,7 +1301,7 @@ def main():
         verified_payloads.append((top_key, raw_payload))
 
     dbg(
-        9,
+        10,
         f"Pre-POST raw JSON verification passed for {len(verified_payloads)} key(s): {', '.join(keys_to_write)}.",
     )
 
@@ -1201,7 +1313,7 @@ def main():
         post_url = f"{active_base}/server/database/item"
         for top_key, raw_payload in verified_payloads:
             http_post_raw_json(post_url, raw_payload, timeout_sec=10)
-        dbg(10, f"Committed verified keys ({', '.join(keys_to_write)}) to '{post_url}'.")
+        dbg(11, f"Committed verified keys ({', '.join(keys_to_write)}) to '{post_url}'.")
 
     webcam_status = ensure_moonraker_webcam(
         active_base=active_base,

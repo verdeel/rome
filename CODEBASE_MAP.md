@@ -227,7 +227,7 @@ Tags: **`ROME-Only`**, **`Shared`**, **`Printer-Only`**.
 | `SETBEACON_PLA/PETG/ASA/AUTO`, `GETBEACON`, `SCANBEACON_PLA/ASA`, `ASA_PREHEAT`, `PLA_PREHEAT` | `Printer-Only` | `printer_custom/custombeacon.cfg` | Manual profile selection, inspection, and preheat presets (`chamber_heater`) |
 | `SET_PA`, `TIP_FORMING`, `DUMP_VARIABLES` | `Shared` / `Printer-Only` | `printer_custom/custommacros.cfg` | `_USER_START_PRINT` & slicer (`SET_PA`), manual tip tuning (`TIP_FORMING` with `chamber_heater`), console debug |
 | `[delayed_gcode gradual_cooldown]`, `DELAYED_COOLDOWN`, `stop_gradual`, `DRYING`, `HEAT_AND_WAIT`, `TURN_OFF_HEATERS_CUSTOM` | `Shared` / `Printer-Only` | `printer_custom/customutils.cfg` | `ROME_END_PRINT`, `buttons.cfg` (`!PG15` -> `DRYING`), UI; steps down `heater_bed` & `chamber_heater` |
-| `_PI_COOLING_WATCHDOG`, `[delayed_gcode _pi_cooling_watchdog]` | `Printer-Only` | `printer_custom/customutils.cfg` | 30 s idle timer; `extruder=5°C` when Pi `>50°C` & all heaters (`extruder`, `heater_bed`, `chamber_heater`, `Dryer_heater`) are `0`, `0°C` when Pi `<42°C` |
+| `_PI_COOLING_WATCHDOG`, `[delayed_gcode _pi_cooling_watchdog]`, `COOLING_WATCHDOG_STATUS`, `COOLING_WATCHDOG_DEBUG` | `Printer-Only` | `printer_custom/customutils.cfg` | 20 s idle-only dual-sensor watchdog (`raspberry_pi` + `Octopus_V1.1_F446`); triggers `extruder=5°C` (`keepalive_active=True`) when either `>50°C`, clears `0°C` only when both `<40°C`, clean handoff when busy or target != `5°C` |
 
 ---
 
