@@ -49,6 +49,7 @@ class ROME:
         self.debug_ui = DEBUG_UI
         self._synced_feeders = set()
         self._last_ui_snapshot = None
+        self._ui_sync_timers = []
         self._sensor_hooks_installed = False
         self._suppress_ui_log = False
         self._orig_cancel_print_handler = None
@@ -127,9 +128,11 @@ class ROME:
         self.parking_position_to_nozzle_mm = self.config.getfloat('parking_position_to_nozzle_mm', 65.0)
 
     def register_handle_connect(self):
-        """Subscribe to Klipper lifecycle events for object lookup and macro wrapping."""
+        """Subscribe to Klipper lifecycle events for object lookup, macro wrapping, and timer cleanup."""
         self.printer.register_event_handler("klippy:connect", self.execute_handle_connect)
         self.printer.register_event_handler("klippy:ready", self.execute_handle_ready)
+        self.printer.register_event_handler("klippy:disconnect", self.execute_handle_disconnect)
+        self.printer.register_event_handler("klippy:shutdown", self.execute_handle_disconnect)
 
     def execute_handle_connect(self):
         """Resolve printer motion, heater, print_stats, pause_resume, optional MMU stepper, and sensors."""
@@ -226,12 +229,58 @@ class ROME:
 
         self._install_reactive_sensor_hooks()
         self.refresh_ui_tool_status(reason="klippy:ready", force=True)
+        self._schedule_post_ready_ui_sync()
+
+    def execute_handle_disconnect(self):
+        """Cancel any pending post-ready UI sync reactor timers on Klipper disconnect or shutdown."""
+        self._cancel_post_ready_ui_sync_timers()
+
+    def _cancel_post_ready_ui_sync_timers(self):
+        """Unregister all active post-ready UI sync reactor timers cleanly."""
+        if not self._ui_sync_timers:
+            return
+        for timer_handle in list(self._ui_sync_timers):
+            try:
+                self.reactor.unregister_timer(timer_handle)
+            except Exception:
+                pass
+        self._ui_sync_timers = []
+
+    def _schedule_post_ready_ui_sync(self, delays=(1.0, 3.0)):
+        """Schedule lightweight one-shot reactor timers after `klippy:ready` (default +1.0 s and +3.0 s)
+        so `T0..T3` dot colors are reconciled after RatOS's `initial_duration` startup macros
+        (`[delayed_gcode RATOS_INIT]` -> `INITIAL_FRONTEND_UPDATE` writing `"FFFF00"` onto `T0`, and
+        `[delayed_gcode RATOS_LOGO]` at +2.0 s) finish executing.
+        Expected machine state: `klippy:ready` event callback.
+        Parameters: delays (tuple[float, ...]): Seconds after ready to run follow-up checks.
+        Side effects: Registers one-shot reactor timers tracked in `self._ui_sync_timers`."""
+        self._cancel_post_ready_ui_sync_timers()
+        now = self.reactor.monotonic()
+        for delay_s in delays:
+            holder = {"timer": None}
+
+            def _make_cb(d_sec, h_ref):
+                def _on_timer(eventtime):
+                    t_handle = h_ref.get("timer")
+                    if t_handle in self._ui_sync_timers:
+                        self._ui_sync_timers.remove(t_handle)
+                    if not self.printer.is_shutdown():
+                        try:
+                            self.refresh_ui_tool_status(reason="post_ready:+%.1fs" % (d_sec,))
+                        except Exception:
+                            logging.exception("ROME: Post-ready UI sync timer error (+%.1fs)", d_sec)
+                    return self.reactor.NEVER
+                return _on_timer
+
+            t_handle = self.reactor.register_timer(_make_cb(float(delay_s), holder), now + float(delay_s))
+            holder["timer"] = t_handle
+            self._ui_sync_timers.append(t_handle)
 
     # -----------------------------------------------------------------------------------------------------------------------------
     # 3-State Filament Certainty (`EMPTY` / `KNOWN` / `UNKNOWN`), Live `T0..T3` Status & Mainsail Confirmation Prompts
     # -----------------------------------------------------------------------------------------------------------------------------
     def _dbg_ui(self, step_num, message):
-        """Emit sequentially numbered `[ROME-DBG-30..36]` UI/certainty diagnostic line when `self.debug_ui` is True."""
+        """Emit sequentially numbered `[ROME-DBG-30..37]` UI/certainty diagnostic line when `self.debug_ui` is True."""
         if self.debug_ui:
             self.gcode.respond_info("[ROME-DBG-%02d] %s" % (int(step_num), str(message)))
 
@@ -292,25 +341,80 @@ class ROME:
             lanes.append((m_name, active, color))
         return certainty, lanes
 
+    def _read_live_t_macros(self):
+        """Read live `(active, color)` directly from Klipper's `gcode_macro T0..T{tool_count-1}` objects.
+        Returns dict mapping macro name -> `{'active': val, 'color': val}` (or `None` if macro missing)."""
+        live = {}
+        for idx in range(1, self.tool_count + 1):
+            m_name = "T%d" % (idx - 1,)
+            macro_obj = self.printer.lookup_object("gcode_macro " + m_name, None)
+            if macro_obj is not None and isinstance(getattr(macro_obj, "variables", None), dict):
+                live[m_name] = {
+                    "active": macro_obj.variables.get("active"),
+                    "color": macro_obj.variables.get("color"),
+                }
+            else:
+                live[m_name] = None
+        return live
+
     def refresh_ui_tool_status(self, reason="", force=False):
         """Update `[gcode_macro T0..T3]` `active` and `color` variables directly in Python memory
-        (copy-on-write dict update matching Klipper's `GCodeMacro.cmd_SET_GCODE_VARIABLE`) so Moonraker
+        using Klipper's copy-on-write dict replacement (`macro_obj.variables = dict(...)`) so Moonraker
         pushes live status to Mainsail without queueing G-code commands during mid-print toolchanges.
+        Compares desired `(active, color)` against BOTH the cached snapshot and the LIVE
+        `macro_obj.variables` on `gcode_macro T0..T3` so external writes (such as RatOS
+        `INITIAL_FRONTEND_UPDATE` writing `color="FFFF00"` onto `T0`) are detected and repaired while
+        preserving all RatOS metadata keys (`hotend_type`, `has_cht_nozzle`, `temperature_offset`, etc.).
         Expected machine state: Any (reactor callback, G-code command, or `klippy:ready`).
-        Side effects: Mutates `gcode_macro T0..T3` `.variables` dicts when changed."""
+        Side effects: Mutates `gcode_macro T0..T3` `.variables` dicts via copy-on-write when changed."""
         certainty, lanes = self.compute_t_macro_visuals()
         snapshot = (certainty, tuple(lanes))
-        if not force and snapshot == self._last_ui_snapshot:
+        cached_lanes = {}
+        if self._last_ui_snapshot is not None:
+            for c_name, c_act, c_col in self._last_ui_snapshot[1]:
+                cached_lanes[c_name] = (bool(c_act), str(c_col))
+
+        macro_objs = {}
+        live_mismatch = []
+        external_drift = []
+        for m_name, active_val, color_val in lanes:
+            desired_act = bool(active_val)
+            desired_col = str(color_val)
+            macro_obj = self.printer.lookup_object("gcode_macro " + m_name, None)
+            macro_objs[m_name] = macro_obj
+            if macro_obj is not None and isinstance(getattr(macro_obj, "variables", None), dict):
+                live_act = macro_obj.variables.get("active")
+                live_col = macro_obj.variables.get("color")
+                if live_act is not desired_act or live_col != desired_col:
+                    live_mismatch.append((m_name, live_act, live_col, desired_act, desired_col))
+                    if m_name in cached_lanes and (live_act, live_col) != cached_lanes[m_name]:
+                        external_drift.append((m_name, live_act, live_col, desired_act, desired_col))
+
+        if not force and snapshot == self._last_ui_snapshot and not live_mismatch:
             return
         self._last_ui_snapshot = snapshot
 
         for m_name, active_val, color_val in lanes:
-            macro_obj = self.printer.lookup_object("gcode_macro " + m_name, None)
-            if macro_obj is not None and hasattr(macro_obj, "variables") and isinstance(macro_obj.variables, dict):
-                new_vars = dict(macro_obj.variables)
-                new_vars["active"] = bool(active_val)
-                new_vars["color"] = str(color_val)
-                macro_obj.variables = new_vars
+            macro_obj = macro_objs.get(m_name)
+            if macro_obj is not None and isinstance(getattr(macro_obj, "variables", None), dict):
+                desired_act = bool(active_val)
+                desired_col = str(color_val)
+                if force or macro_obj.variables.get("active") is not desired_act or macro_obj.variables.get("color") != desired_col:
+                    new_vars = dict(macro_obj.variables)
+                    new_vars["active"] = desired_act
+                    new_vars["color"] = desired_col
+                    macro_obj.variables = new_vars
+
+        if external_drift and not self._suppress_ui_log:
+            drift_summary = ", ".join(
+                "%s(external active=%s color='%s' -> restored active=%s color='%s')"
+                % (m_name, ext_act, ext_col, des_act, des_col)
+                for (m_name, ext_act, ext_col, des_act, des_col) in external_drift
+            )
+            self._dbg_ui(
+                37,
+                "Repaired external Tn macro variable drift (%s): %s" % (reason or "update", drift_summary),
+            )
 
         if not self._suppress_ui_log:
             lane_summary = ", ".join(
@@ -773,14 +877,15 @@ class ROME:
             self.gcode.run_script_from_command("_AUTOLOAD_RESUME_AFTER_INSERT TOOL=" + str(tool))
 
     def cmd_ROME_UI_DEBUG(self, param):
-        """G-code `ROME_UI_DEBUG [ENABLE=0|1]`: toggle or query `[ROME-DBG-30..36]` UI certainty logging."""
+        """G-code `ROME_UI_DEBUG [ENABLE=0|1]`: toggle or query `[ROME-DBG-30..37]` UI certainty logging."""
         raw = param.get("ENABLE", None)
         if raw is not None:
             self.debug_ui = str(raw).strip().lower() not in ("0", "false", "no", "off")
         self.gcode.respond_info("ROME_UI_DEBUG: debug_ui=%s" % (self.debug_ui,))
 
     def cmd_ROME_UI_STATUS(self, param):
-        """G-code `ROME_UI_STATUS`: inspect 3-state filament certainty, sensor flags, and live `T0..T3` variables."""
+        """G-code `ROME_UI_STATUS`: inspect 3-state filament certainty, sensor flags, computed `t_macros`,
+        and live `gcode_macro T0..T3` `live_t_macros` variables."""
         self.refresh_ui_tool_status(reason="ROME_UI_STATUS")
         certainty, lanes = self.compute_t_macro_visuals()
         th_trig = self.toolhead_filament_sensor_triggered() if self.toolhead_filament_sensor else None
@@ -788,22 +893,26 @@ class ROME:
             "F%d=%s" % (idx, self.feeder_filament_present(idx))
             for idx in range(1, self.tool_count + 1)
         ]
-        t_parts = []
-        for m_name, calc_act, calc_col in lanes:
-            m_obj = self.printer.lookup_object("gcode_macro " + m_name, None)
-            if m_obj is not None and isinstance(getattr(m_obj, "variables", None), dict):
-                v_act = m_obj.variables.get("active")
-                v_col = m_obj.variables.get("color")
-                t_parts.append("%s(active=%s, color='%s')" % (m_name, v_act, v_col))
+        cached_parts = [
+            "%s(active=%s, color='%s')" % (m_name, act, col)
+            for (m_name, act, col) in lanes
+        ]
+        live_map = self._read_live_t_macros()
+        live_parts = []
+        for m_name, _, _ in lanes:
+            lv = live_map.get(m_name)
+            if isinstance(lv, dict):
+                live_parts.append("%s(active=%s, color='%s')" % (m_name, lv.get("active"), lv.get("color")))
             else:
-                t_parts.append("%s(calc_active=%s, calc_color='%s')" % (m_name, calc_act, calc_col))
+                live_parts.append("%s(missing)" % (m_name,))
         lines = [
             "=== ROME_UI_STATUS ===",
             "certainty=%s | selected_filament=%d | synced_feeders=%s | is_printing_gcode=%s | debug_ui=%s"
             % (certainty, self.Selected_Filament, sorted(self._synced_feeders), self._is_printing_gcode_active(), self.debug_ui),
             "last_loaded_temp=%.1fC | toolhead_sensor=%s | rear_feeders=[%s]"
             % (self.last_loaded_temp, th_trig, ", ".join(f_parts)),
-            "T0..T3=[%s]" % (", ".join(t_parts),),
+            "t_macros=[%s]" % (", ".join(cached_parts),),
+            "live_t_macros=[%s]" % (", ".join(live_parts),),
         ]
         self.gcode.respond_info("\n".join(lines))
 
@@ -832,6 +941,7 @@ class ROME:
             "ooze_ex_active": bool(self.is_ooze_ex_active()),
             "armed_by_rome_start_print": bool(self._armed_by_rome_start_print),
             "t_macros": {m_name: {"active": act, "color": col} for (m_name, act, col) in lanes},
+            "live_t_macros": self._read_live_t_macros(),
             "debug": {
                 "state": bool(DEBUG_STATE),
                 "accel": bool(DEBUG_ACCEL),
