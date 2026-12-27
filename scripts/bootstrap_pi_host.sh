@@ -246,6 +246,14 @@ m_changes = []
 if not has_section(m_new, "file_manager"):
     m_new = m_new.rstrip() + "\n\n[file_manager]\nenable_object_processing: True\n"
     m_changes.append("added [file_manager] enable_object_processing: True")
+elif re.search(r"(?mi)^\s*enable_object_processing\s*[:=]\s*False\b", m_new):
+    m_new = re.sub(
+        r"(?mi)^(\s*enable_object_processing\s*[:=]\s*)False\b",
+        r"\g<1>True",
+        m_new,
+        count=1,
+    )
+    m_changes.append("flipped enable_object_processing: False -> True under [file_manager]")
 elif not re.search(r"(?mi)^\s*enable_object_processing\s*[:=]\s*True\b", m_new):
     m_new = re.sub(
         r"(?m)^(\[file_manager\]\s*)$",
@@ -303,6 +311,13 @@ if os.path.isfile(ref_vars_path):
                     parsed_v = ast.literal_eval(raw_v)
                     if isinstance(parsed_v, dict) and "%" not in repr(parsed_v):
                         ref_seed_entries[k] = parsed_v
+                except Exception:
+                    pass
+            elif k.startswith("rome_spool_"):
+                try:
+                    parsed_spool = ast.literal_eval(raw_v)
+                    if isinstance(parsed_spool, dict) and "%" not in repr(parsed_spool):
+                        ref_seed_entries[k] = parsed_spool
                 except Exception:
                     pass
             elif k == "ratos_skew_profile":

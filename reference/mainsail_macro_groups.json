@@ -321,6 +321,22 @@
           },
           {
             "pos": 12,
+            "name": "DRY_FILAMENT",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": true,
+            "showInPause": true
+          },
+          {
+            "pos": 13,
+            "name": "ROME_SPOOL_MANAGER",
+            "color": "group",
+            "showInStandby": true,
+            "showInPrinting": true,
+            "showInPause": true
+          },
+          {
+            "pos": 14,
             "name": "DRYING",
             "color": "group",
             "showInStandby": true,
@@ -328,7 +344,7 @@
             "showInPause": false
           },
           {
-            "pos": 13,
+            "pos": 15,
             "name": "TURN_OFF_HEATERS_CUSTOM",
             "color": "group",
             "showInStandby": true,

@@ -983,6 +983,8 @@ def verify_raw_post_payload(raw_json, expected_key, verify_canonical_layout=Fals
                 "CLEAN_NOZZLE_BAKEOUT",
                 "ROME_COLD_PULL",
                 "TUNE_EXTRUDER_100",
+                "DRY_FILAMENT",
+                "ROME_SPOOL_MANAGER",
             }
             missing_btns = sorted(required_thermal_btns - names)
             if missing_btns:

@@ -12,6 +12,41 @@ DEBUG_LOAD = True
 DEBUG_SYNC = True
 DEBUG_RUNOUT = True
 DEBUG_UI = True
+DEBUG_PREFLIGHT = True
+
+# Standard material presets for per-feeder spool tagging (all strings strictly '%' free for ConfigParser)
+SPOOL_MATERIAL_PRESETS = (
+    ("PLA", 220, "PLA 220C"),
+    ("PETG", 245, "PETG 245C"),
+    ("ASA", 265, "ASA/ABS 265C"),
+    ("PC", 280, "PC/PA 280C"),
+)
+
+# Normalized polymer family map for preflight material mismatch checks
+POLYMER_FAMILY_MAP = {
+    "PLA": "PLA",
+    "PLA+": "PLA",
+    "PLA-CF": "PLA",
+    "PETG": "PETG",
+    "PET": "PETG",
+    "PETG-CF": "PETG",
+    "ASA": "STYRENE",
+    "ABS": "STYRENE",
+    "ABS+": "STYRENE",
+    "ASA-CF": "STYRENE",
+    "ABS-CF": "STYRENE",
+    "ASA/ABS": "STYRENE",
+    "PC": "PC",
+    "PC-CF": "PC",
+    "PC/PA": "PC_PA",
+    "PA": "PA",
+    "PA6": "PA",
+    "PA12": "PA",
+    "PA-CF": "PA",
+    "NYLON": "PA",
+    "TPU": "TPU",
+    "TPE": "TPU",
+}
 
 # Safe iteration / distance caps for synchronous M400 sensor polling loops (R-04)
 MAX_CAN_HOME_CLEAR_STEPS = 150    # 150 x 1 mm @ F600 (15 s / 150 mm max hotend clear)
@@ -47,6 +82,13 @@ class ROME:
         self._idle_timeout_overridden = False
         self._toolchange_state_saved = False
         self.debug_ui = DEBUG_UI
+        self.debug_preflight = DEBUG_PREFLIGHT
+        self.spools = {}
+        self._preflight_paused = False
+        self._preflight_required_feeders = []
+        self._preflight_empty_feeders = []
+        self._preflight_warnings = []
+        self._preflight_start_rawparams = ""
         self._synced_feeders = set()
         self._last_ui_snapshot = None
         self._ui_sync_timers = []
@@ -90,6 +132,8 @@ class ROME:
         self.wipe_tower_acceleration = self.config.getfloat('wipe_tower_acceleration', 5000.0)
         self.use_ooze_ex = self.config.getfloat('use_ooze_ex', 1)
         self.debug_ui = self.config.getboolean('debug_ui', DEBUG_UI)
+        self.debug_preflight = self.config.getboolean('debug_preflight', DEBUG_PREFLIGHT)
+        self.spools = {idx: None for idx in range(1, self.tool_count + 1)}
 
         self.runout_detected = False
         self.infinite_spool = False
@@ -154,12 +198,14 @@ class ROME:
 
         save_vars = self.printer.lookup_object('save_variables', None)
         if save_vars is not None:
-            raw_last_temp = (getattr(save_vars, 'allVariables', None) or {}).get('rome_last_loaded_temp', None)
+            all_sv = getattr(save_vars, 'allVariables', None) or {}
+            raw_last_temp = all_sv.get('rome_last_loaded_temp', None)
             if raw_last_temp is not None:
                 try:
                     self.last_loaded_temp = float(raw_last_temp)
                 except (TypeError, ValueError):
                     self.last_loaded_temp = 0.0
+            self._load_spools_from_save_variables(all_sv)
 
         if self.rome_setup == 1:
             for manual_stepper in self.printer.lookup_objects('manual_stepper'):
@@ -280,9 +326,186 @@ class ROME:
     # 3-State Filament Certainty (`EMPTY` / `KNOWN` / `UNKNOWN`), Live `T0..T3` Status & Mainsail Confirmation Prompts
     # -----------------------------------------------------------------------------------------------------------------------------
     def _dbg_ui(self, step_num, message):
-        """Emit sequentially numbered `[ROME-DBG-30..37]` UI/certainty diagnostic line when `self.debug_ui` is True."""
+        """Emit sequentially numbered `[ROME-DBG-30..38]` UI/certainty/spool diagnostic line when `self.debug_ui` is True."""
         if self.debug_ui:
             self.gcode.respond_info("[ROME-DBG-%02d] %s" % (int(step_num), str(message)))
+
+    def _dbg_preflight(self, step_num, message):
+        """Emit sequentially numbered `[ROME-DBG-39..41]` preflight diagnostic line when `self.debug_preflight` is True."""
+        if self.debug_preflight:
+            self.gcode.respond_info("[ROME-DBG-%02d] %s" % (int(step_num), str(message)))
+
+    def _set_display_text(self, message):
+        """Update Klipper `[display_status]` status banner safely without failing if display_status is absent."""
+        if self.printer.lookup_object("display_status", None) is not None or "SET_DISPLAY_TEXT" in getattr(self.gcode, "gcode_help", {}):
+            clean = str(message or "").replace('"', "'").replace("\n", " ").strip()
+            self.gcode.run_script_from_command('SET_DISPLAY_TEXT MSG="%s"' % (clean,))
+
+    # -----------------------------------------------------------------------------------------------------------------------------
+    # Per-Feeder Spool Material Tags (`rome_spool_1..4`)
+    # -----------------------------------------------------------------------------------------------------------------------------
+    def _default_temp_for_material(self, material_str):
+        """Return default nozzle temperature (int C) for a standard material label."""
+        mat = str(material_str or "").strip().upper()
+        for preset_mat, preset_temp, _ in SPOOL_MATERIAL_PRESETS:
+            if mat == preset_mat:
+                return int(preset_temp)
+        if mat in ("ABS", "ABS+", "ASA/ABS", "ASA-CF", "ABS-CF"):
+            return 265
+        if mat in ("PA", "PA6", "PA12", "PA-CF", "NYLON", "PC/PA", "PC-CF"):
+            return 280
+        if mat in ("TPU", "TPE"):
+            return 225
+        if mat.startswith("PLA"):
+            return 220
+        if mat.startswith("PET"):
+            return 245
+        return 220
+
+    def _normalize_polymer_family(self, material_str):
+        """Normalize polymer names (e.g. ASA/ABS -> STYRENE, PLA+ -> PLA) for preflight comparison."""
+        raw = str(material_str or "").strip().upper()
+        if not raw:
+            return ""
+        if raw in POLYMER_FAMILY_MAP:
+            return POLYMER_FAMILY_MAP[raw]
+        for token in raw.replace("-", " ").replace("/", " ").split():
+            if token in POLYMER_FAMILY_MAP:
+                return POLYMER_FAMILY_MAP[token]
+        return raw
+
+    def _load_spools_from_save_variables(self, all_sv):
+        """Load persisted `rome_spool_1..4` metadata dicts from `save_variables.allVariables`."""
+        self.spools = {idx: None for idx in range(1, self.tool_count + 1)}
+        if not isinstance(all_sv, dict):
+            return
+        for idx in range(1, self.tool_count + 1):
+            rec = all_sv.get("rome_spool_%d" % (idx,))
+            if isinstance(rec, dict):
+                mat = str(rec.get("material", "")).strip().upper()
+                try:
+                    tmp = int(round(float(rec.get("temp", 0))))
+                except (TypeError, ValueError):
+                    tmp = 0
+                if mat and tmp > 0:
+                    self.spools[idx] = {"material": mat, "temp": tmp}
+
+    def get_spool_tag(self, tool):
+        """Return `{'material': str, 'temp': int}` for 1-indexed feeder `tool`, or `None` if untagged."""
+        return self.spools.get(int(tool))
+
+    def _format_spool_badge(self, tool, show_untagged=False):
+        """Format `[ASA 265C]` badge for Mainsail modal labels (or ` [untagged]` when requested)."""
+        tag = self.get_spool_tag(tool)
+        if tag is not None:
+            return " [%s %dC]" % (tag["material"], int(tag["temp"]))
+        return " [untagged]" if show_untagged else ""
+
+    def _persist_spool_tag(self, tool, tag_dict):
+        """Persist `rome_spool_{tool}` via `SAVE_VARIABLE` using `%`-free dict literal formatting."""
+        idx = int(tool)
+        if tag_dict is None:
+            self.spools[idx] = None
+            payload = {"material": "", "temp": 0}
+        else:
+            clean_mat = str(tag_dict["material"]).replace("%", "").replace('"', "").replace("'", "").strip().upper()
+            clean_temp = int(round(float(tag_dict["temp"])))
+            self.spools[idx] = {"material": clean_mat, "temp": clean_temp}
+            payload = {"material": clean_mat, "temp": clean_temp}
+        if self.printer.lookup_object("save_variables", None) is not None:
+            self.gcode.run_script_from_command(
+                'SAVE_VARIABLE VARIABLE=rome_spool_%d VALUE="%s"' % (idx, repr(payload))
+            )
+        self._dbg_ui(38, "Persisted rome_spool_%d = %s" % (idx, payload))
+
+    def cmd_ROME_SET_SPOOL(self, param):
+        """G-code `ROME_SET_SPOOL TOOL=1..4 MATERIAL=PLA|PETG|ASA|PC|... [TEMP=<C>]`:
+        assign persistent material tag and default nozzle temp to a ROME feeder."""
+        from_ui = param.get_int("FROM_UI", 0) != 0
+        reopen = str(param.get("REOPEN", "")).strip().lower()
+        if from_ui:
+            self._close_ui_prompt()
+        tool = param.get_int("TOOL", None)
+        if not self.validate_tool_index(tool, context="ROME_SET_SPOOL"):
+            return
+        mat = str(param.get("MATERIAL", "")).strip().upper()
+        if not mat:
+            self.report_error("ROME_SET_SPOOL requires MATERIAL=<name> (e.g. PLA, PETG, ASA, PC).")
+            return
+        default_t = self._default_temp_for_material(mat)
+        max_t = int(getattr(self.heater, "max_temp", 300.0)) if self.heater is not None else 300
+        temp = param.get_int("TEMP", default_t, minval=150, maxval=max_t)
+        self._persist_spool_tag(tool, {"material": mat, "temp": temp})
+        self.gcode.respond_info("ROME: Tagged Feeder %d (T%d) as %s (%dC)." % (tool, tool - 1, mat, temp))
+        if reopen == "manager":
+            self.cmd_ROME_SPOOL_MANAGER(param)
+
+    def cmd_ROME_CLEAR_SPOOL(self, param):
+        """G-code `ROME_CLEAR_SPOOL TOOL=1..4`: clear persistent material tag on a ROME feeder."""
+        from_ui = param.get_int("FROM_UI", 0) != 0
+        reopen = str(param.get("REOPEN", "")).strip().lower()
+        if from_ui:
+            self._close_ui_prompt()
+        tool = param.get_int("TOOL", None)
+        if not self.validate_tool_index(tool, context="ROME_CLEAR_SPOOL"):
+            return
+        self._persist_spool_tag(tool, None)
+        self.gcode.respond_info("ROME: Cleared material tag on Feeder %d (T%d)." % (tool, tool - 1))
+        if reopen == "manager":
+            self.cmd_ROME_SPOOL_MANAGER(param)
+
+    def cmd_ROME_SPOOL_TAG_PROMPT(self, param):
+        """G-code `_ROME_SPOOL_TAG_PROMPT TOOL=1..4`: open material tag picker modal for a feeder."""
+        tool = param.get_int("TOOL", None)
+        if not self.validate_tool_index(tool, context="_ROME_SPOOL_TAG_PROMPT"):
+            return
+        reopen = str(param.get("REOPEN", "")).strip().lower()
+        reopen_arg = (" REOPEN=" + reopen) if reopen else ""
+        cur_tag = self.get_spool_tag(tool)
+        cur_desc = ("%s (%dC)" % (cur_tag["material"], cur_tag["temp"])) if cur_tag else "unassigned"
+        mat_btns = [
+            (
+                lbl,
+                "ROME_SET_SPOOL TOOL=%d MATERIAL=%s TEMP=%d FROM_UI=1%s" % (tool, mat, tmp, reopen_arg),
+                "success" if (cur_tag and cur_tag["material"] == mat) else "primary",
+            )
+            for (mat, tmp, lbl) in SPOOL_MATERIAL_PRESETS
+        ]
+        clear_btns = [
+            ("Clear Tag", "ROME_CLEAR_SPOOL TOOL=%d FROM_UI=1%s" % (tool, reopen_arg), "warning"),
+        ]
+        footer = [("Back to Spool Manager", "ROME_SPOOL_MANAGER", "secondary")] if reopen == "manager" else [("Cancel", "ROME_UI_CLOSE_PROMPT", "secondary")]
+        self._emit_ui_prompt(
+            title="Tag Spool — Feeder %d (T%d)" % (tool, tool - 1),
+            text_lines=[
+                "Current tag: %s (rear sensor F%d: %s)." % (cur_desc, tool, "PRESENT" if self.feeder_filament_present(tool) else "empty"),
+                "Choose a material preset to save in ratos-variables.cfg (rome_spool_%d):" % (tool,),
+            ],
+            button_groups=[mat_btns, clear_btns],
+            footer_buttons=footer,
+        )
+
+    def cmd_ROME_SPOOL_MANAGER(self, param):
+        """G-code `ROME_SPOOL_MANAGER`: open 4-feeder spool overview modal with sensor states and quick-edit tag buttons."""
+        certainty = self.get_filament_certainty_state()
+        status_lines = ["Toolhead certainty: %s. Click a feeder below to set or clear its material tag:" % (certainty,)]
+        edit_btns = []
+        for idx in range(1, self.tool_count + 1):
+            present = self.feeder_filament_present(idx)
+            is_act = (certainty == "KNOWN" and self.Selected_Filament == idx)
+            s_state = "ACTIVE" if is_act else ("PRESENT" if present else "empty")
+            badge = self._format_spool_badge(idx, show_untagged=True)
+            status_lines.append("F%d (T%d): %s%s" % (idx, idx - 1, s_state, badge))
+            btn_color = "success" if is_act else ("primary" if present else "secondary")
+            edit_btns.append(
+                ("Tag F%d%s" % (idx, self._format_spool_badge(idx)), "_ROME_SPOOL_TAG_PROMPT TOOL=%d REOPEN=manager" % (idx,), btn_color)
+            )
+        self._emit_ui_prompt(
+            title="ROME 4-Feeder Spool Manager",
+            text_lines=status_lines,
+            button_groups=[edit_btns[:2], edit_btns[2:]] if len(edit_btns) > 2 else [edit_btns],
+            footer_buttons=[("Close", "ROME_UI_CLOSE_PROMPT", "secondary")],
+        )
 
     def _is_printing_gcode_active(self):
         """Return True while RatOS `START_PRINT.is_printing_gcode` is True (active G-code print motion)."""
@@ -493,24 +716,30 @@ class ROME:
         """Dismiss any active Mainsail `action:prompt_*` modal immediately."""
         self.gcode.respond_raw("// action:prompt_end")
 
-    def _build_temp_presets(self, include_current_hot=True):
-        """Return ordered `(temp_int, label_str)` presets (`220C PLA`, `245C PETG`, `265C ASA`, plus
-        current hotend target or paused print temp when active and distinct)."""
+    def _build_temp_presets(self, include_current_hot=True, tool=None):
+        """Return ordered `(temp_int, label_str, btn_color)` presets (`220C PLA`, `245C PETG`, `265C ASA`,
+        plus highlighted spool-tag temperature when `tool` is tagged, and current/paused target if hot)."""
         presets = []
         seen = set()
+        if tool is not None:
+            tag = self.get_spool_tag(tool)
+            if tag is not None:
+                t_tag = int(tag["temp"])
+                presets.append((t_tag, "%dC %s [Tag]" % (t_tag, tag["material"]), "success"))
+                seen.add(t_tag)
         if include_current_hot and self.heater is not None:
             min_ext = float(getattr(self.heater, "min_extrude_temp", 170.0))
             cur_target = float(getattr(self.heater, "target_temp", 0.0) or 0.0)
             active_t = self._resolve_active_extrude_temp(cur_target) if (cur_target >= min_ext or (self.Paused and self.saved_pause_extruder_temp >= min_ext)) else 0.0
             if active_t >= min_ext:
                 t_int = int(round(active_t))
-                if t_int not in (220, 245, 265):
-                    tag = "%dC Paused" % (t_int,) if (self.Paused and self.saved_pause_extruder_temp >= min_ext) else "%dC Current" % (t_int,)
-                    presets.append((t_int, tag))
+                if t_int not in seen and t_int not in (220, 245, 265):
+                    tag_lbl = "%dC Paused" % (t_int,) if (self.Paused and self.saved_pause_extruder_temp >= min_ext) else "%dC Current" % (t_int,)
+                    presets.append((t_int, tag_lbl, "info"))
                     seen.add(t_int)
         for t_int, label in ((220, "220C PLA"), (245, "245C PETG"), (265, "265C ASA")):
             if t_int not in seen:
-                presets.append((t_int, label))
+                presets.append((t_int, label, "primary"))
                 seen.add(t_int)
         return presets
 
@@ -577,35 +806,39 @@ class ROME:
             return
 
         if certainty == "EMPTY":
+            badge = self._format_spool_badge(tool)
             if present:
                 load_btns = [
-                    ("Load Feeder %d (%s)" % (tool, lbl), "_ROME_UI_EXEC ACTION=LOAD TOOL=%d TEMP=%d" % (tool, t_int), "primary")
-                    for (t_int, lbl) in self._build_temp_presets(include_current_hot=True)
+                    ("Load Feeder %d (%s)" % (tool, lbl), "_ROME_UI_EXEC ACTION=LOAD TOOL=%d TEMP=%d" % (tool, t_int), btn_col)
+                    for (t_int, lbl, btn_col) in self._build_temp_presets(include_current_hot=True, tool=tool)
                 ]
                 groups = [load_btns]
+                util_row = [("Tag Spool...", "_ROME_SPOOL_TAG_PROMPT TOOL=%d" % (tool,), "info")]
                 if not self.is_printer_paused():
-                    groups.append([
+                    util_row.extend([
                         ("Cold Bowden Test", "_ROME_UI_EXEC ACTION=BOWDEN_TEST TOOL=%d" % (tool,), "info"),
                         ("Eject Spool", "_ROME_UI_EXEC ACTION=EJECT TOOL=%d" % (tool,), "warning"),
                     ])
+                groups.append(util_row)
                 self._emit_ui_prompt(
-                    title="ROME Feeder %d (%s) — Ready to Load" % (tool, lane_label),
+                    title="ROME Feeder %d (%s)%s — Ready to Load" % (tool, lane_label, badge),
                     text_lines=[
-                        "Toolhead sensor is clear and rear sensor F%d detects filament." % (tool,),
-                        "Confirm loading Feeder %d into the nozzle, or run a spool/bowden utility:" % (tool,),
+                        "Toolhead sensor is clear and rear sensor F%d detects filament%s." % (tool, self._format_spool_badge(tool, show_untagged=True)),
+                        "Confirm loading Feeder %d into the nozzle, tag the spool, or run a utility:" % (tool,),
                     ],
                     button_groups=groups,
                     footer_buttons=[("Cancel", "ROME_UI_CLOSE_PROMPT", "secondary")],
                 )
             else:
                 self._emit_ui_prompt(
-                    title="ROME Feeder %d (%s) — Rear Sensor Empty" % (tool, lane_label),
+                    title="ROME Feeder %d (%s)%s — Rear Sensor Empty" % (tool, lane_label, badge),
                     text_lines=[
-                        "Rear filament sensor F%d is currently empty (toolhead sensor is clear)." % (tool,),
+                        "Rear filament sensor F%d is currently empty (toolhead sensor is clear; tag%s)." % (tool, self._format_spool_badge(tool, show_untagged=True)),
                         "Push filament into Feeder %d (auto-prefeeds on switch trigger) or click Insert / Grab Spool to pull filament into F%d:" % (tool, tool),
                     ],
                     button_groups=[[
                         ("Insert / Grab Spool", "ROME_INSERT_FILAMENT TOOL=%d" % (tool,), "primary"),
+                        ("Tag Spool...", "_ROME_SPOOL_TAG_PROMPT TOOL=%d" % (tool,), "info"),
                     ]],
                     footer_buttons=[("Close", "ROME_UI_CLOSE_PROMPT", "secondary")],
                 )
@@ -613,29 +846,42 @@ class ROME:
 
         # certainty == "KNOWN"
         active_k = int(self.Selected_Filament)
+        active_badge = self._format_spool_badge(active_k)
+        target_badge = self._format_spool_badge(tool)
         if tool == active_k:
             unload_btns = []
-            if self.Paused and self.saved_pause_extruder_temp >= 170.0 and int(round(self.saved_pause_extruder_temp)) not in (220, 245, 265):
+            seen_u = set()
+            tag_u = self.get_spool_tag(tool)
+            if tag_u is not None:
+                tu = int(tag_u["temp"])
+                unload_btns.append(
+                    ("Unload Feeder %d (%dC %s [Tag])" % (tool, tu, tag_u["material"]), "_ROME_UI_EXEC ACTION=UNLOAD TOOL=%d TEMP=%d" % (tool, tu), "success")
+                )
+                seen_u.add(tu)
+            if self.Paused and self.saved_pause_extruder_temp >= 170.0 and int(round(self.saved_pause_extruder_temp)) not in seen_u and int(round(self.saved_pause_extruder_temp)) not in (220, 245, 265):
                 pt = int(round(self.saved_pause_extruder_temp))
                 unload_btns.append(
                     ("Unload Feeder %d to Splitter (%dC Paused)" % (tool, pt), "_ROME_UI_EXEC ACTION=UNLOAD TOOL=%d TEMP=%d" % (tool, pt), "warning")
                 )
-            elif self.last_loaded_temp >= 170.0 and int(round(self.last_loaded_temp)) not in (220, 245, 265):
+                seen_u.add(pt)
+            elif self.last_loaded_temp >= 170.0 and int(round(self.last_loaded_temp)) not in seen_u and int(round(self.last_loaded_temp)) not in (220, 245, 265):
                 lt = int(round(self.last_loaded_temp))
                 unload_btns.append(
                     ("Unload Feeder %d to Splitter (%dC Last)" % (tool, lt), "_ROME_UI_EXEC ACTION=UNLOAD TOOL=%d TEMP=%d" % (tool, lt), "warning")
                 )
+                seen_u.add(lt)
             for t_int in (220, 245, 265):
-                unload_btns.append(
-                    ("Unload Feeder %d to Splitter (%dC)" % (tool, t_int), "_ROME_UI_EXEC ACTION=UNLOAD TOOL=%d TEMP=%d" % (tool, t_int), "warning")
-                )
+                if t_int not in seen_u:
+                    unload_btns.append(
+                        ("Unload Feeder %d to Splitter (%dC)" % (tool, t_int), "_ROME_UI_EXEC ACTION=UNLOAD TOOL=%d TEMP=%d" % (tool, t_int), "warning")
+                    )
             self._emit_ui_prompt(
-                title="ROME Feeder %d (%s) — Active in Nozzle" % (tool, lane_label),
+                title="ROME Feeder %d (%s)%s — Active in Nozzle" % (tool, lane_label, active_badge),
                 text_lines=[
-                    "Feeder %d (%s) is currently loaded in the toolhead (rome_last_loaded_temp: %s)." % (tool, lane_label, last_note),
+                    "Feeder %d (%s)%s is currently loaded in the toolhead (rome_last_loaded_temp: %s)." % (tool, lane_label, active_badge, last_note),
                     "Confirm unloading Feeder %d back to the 4-into-1 splitter (-%.0f mm):" % (tool, self.toolhead_sensor_to_bowden_cache_mm),
                 ],
-                button_groups=[unload_btns],
+                button_groups=[unload_btns, [("Tag Spool...", "_ROME_SPOOL_TAG_PROMPT TOOL=%d" % (tool,), "info")]],
                 footer_buttons=[("Cancel", "ROME_UI_CLOSE_PROMPT", "secondary")],
             )
             return
@@ -644,28 +890,39 @@ class ROME:
         if present:
             unload_floor = int(round(self.last_loaded_temp)) if self.last_loaded_temp >= 170.0 else 0
             floor_desc = ("max(chosen_temp, %dC)" % (unload_floor,)) if unload_floor > 0 else "chosen_temp"
-            swap_btns = [
-                ("Swap Feeder %d -> Feeder %d (%dC)" % (active_k, tool, t_int), "_ROME_UI_EXEC ACTION=SWAP TOOL=%d TEMP=%d" % (tool, t_int), "primary")
-                for t_int in (220, 245, 265)
-            ]
+            swap_btns = []
+            seen_s = set()
+            tag_s = self.get_spool_tag(tool)
+            if tag_s is not None:
+                ts = int(tag_s["temp"])
+                swap_btns.append(
+                    ("Swap F%d -> F%d (%dC %s [Tag])" % (active_k, tool, ts, tag_s["material"]), "_ROME_UI_EXEC ACTION=SWAP TOOL=%d TEMP=%d" % (tool, ts), "success")
+                )
+                seen_s.add(ts)
+            for t_int in (220, 245, 265):
+                if t_int not in seen_s:
+                    swap_btns.append(
+                        ("Swap Feeder %d -> Feeder %d (%dC)" % (active_k, tool, t_int), "_ROME_UI_EXEC ACTION=SWAP TOOL=%d TEMP=%d" % (tool, t_int), "primary")
+                    )
             self._emit_ui_prompt(
-                title="Swap Feeder %d (T%d) -> Feeder %d (%s)" % (active_k, active_k - 1, tool, lane_label),
+                title="Swap Feeder %d%s -> Feeder %d%s" % (active_k, active_badge, tool, target_badge),
                 text_lines=[
-                    "Feeder %d is currently loaded (rome_last_loaded_temp: %s) and rear sensor F%d is ready." % (active_k, last_note, tool),
+                    "Feeder %d%s is currently loaded (rome_last_loaded_temp: %s) and rear sensor F%d%s is ready." % (active_k, active_badge, last_note, tool, target_badge),
                     "Unloads Feeder %d at %s first, then loads Feeder %d at your chosen temperature:" % (active_k, floor_desc, tool),
                 ],
-                button_groups=[swap_btns],
+                button_groups=[swap_btns, [("Tag Spool F%d..." % (tool,), "_ROME_SPOOL_TAG_PROMPT TOOL=%d" % (tool,), "info")]],
                 footer_buttons=[("Cancel", "ROME_UI_CLOSE_PROMPT", "secondary")],
             )
         else:
             self._emit_ui_prompt(
-                title="ROME Feeder %d (%s) — Rear Sensor Empty" % (tool, lane_label),
+                title="ROME Feeder %d (%s)%s — Rear Sensor Empty" % (tool, lane_label, target_badge),
                 text_lines=[
-                    "Feeder %d (T%d) is currently loaded in the nozzle, and rear sensor F%d is empty." % (active_k, active_k - 1, tool),
+                    "Feeder %d (T%d)%s is currently loaded in the nozzle, and rear sensor F%d is empty." % (active_k, active_k - 1, active_badge, tool),
                     "Insert filament into Feeder %d first before swapping, or click T%d to unload Feeder %d." % (tool, active_k - 1, active_k),
                 ],
                 button_groups=[[
                     ("Insert / Grab Spool F%d" % (tool,), "ROME_INSERT_FILAMENT TOOL=%d" % (tool,), "info"),
+                    ("Tag Spool F%d..." % (tool,), "_ROME_SPOOL_TAG_PROMPT TOOL=%d" % (tool,), "info"),
                 ]],
                 footer_buttons=[("Close", "ROME_UI_CLOSE_PROMPT", "secondary")],
             )
@@ -693,14 +950,15 @@ class ROME:
             else:
                 tag = "empty"
                 col = "secondary"
+            sp_badge = self._format_spool_badge(idx)
             feeder_btns.append(
-                ("T%d / Feeder %d [%s]" % (idx - 1, idx, tag), "ROME_UI_CLICK_TOOL TOOL=%d" % (idx,), col)
+                ("F%d%s [%s]" % (idx, sp_badge, tag), "ROME_UI_CLICK_TOOL TOOL=%d" % (idx,), col)
             )
 
         paused_note = (
             "Paused print target %.0fC will be preserved automatically." % (self.saved_pause_extruder_temp,)
             if (self.Paused and self.saved_pause_extruder_temp > 0)
-            else "Select a ROME feeder lane (T0..T3) to load, swap, or pre-feed:"
+            else "Select a ROME feeder lane (F1..F4) to load, swap, pre-feed, or tag spools:"
         )
         self._emit_ui_prompt(
             title="ROME 4-Feeder Load / Swap Selector",
@@ -708,7 +966,7 @@ class ROME:
                 "Toolhead certainty: %s (last loaded temp: %s)." % (certainty, self._format_last_temp_note()),
                 paused_note,
             ],
-            button_groups=[feeder_btns],
+            button_groups=[feeder_btns, [("Manage Spool Tags...", "ROME_SPOOL_MANAGER", "info")]],
             footer_buttons=[("Cancel", "ROME_UI_CLOSE_PROMPT", "secondary")],
         )
 
@@ -836,6 +1094,13 @@ class ROME:
             self.refresh_ui_tool_status(reason="ui_exec_unsync_only", force=True)
             self.gcode.respond_info("ROME: Unsynced all 4 rear feeder motors (SELECT_TOOL TOOL=0).")
 
+        elif action == "CANCEL_PREFLIGHT":
+            self._preflight_paused = False
+            self._preflight_empty_feeders = []
+            self._preflight_start_rawparams = ""
+            self._set_display_text("")
+            self.gcode.run_script_from_command("CANCEL_PRINT")
+
         else:
             self.report_error("Unknown _ROME_UI_EXEC ACTION='%s'." % (action,))
 
@@ -876,21 +1141,206 @@ class ROME:
         if auto_resume:
             self.gcode.run_script_from_command("_AUTOLOAD_RESUME_AFTER_INSERT TOOL=" + str(tool))
 
+    def _open_preflight_empty_prompt(self, empty_feeders):
+        """Open a Mainsail `action:prompt_begin` dialog naming empty required feeder(s) before heat soak."""
+        empty_labels = ", ".join(
+            "Feeder %d (T%d)%s" % (f, f - 1, self._format_spool_badge(f)) for f in empty_feeders
+        )
+        insert_btns = [
+            ("Insert Spool F%d" % (f,), "ROME_INSERT_FILAMENT TOOL=%d" % (f,), "primary")
+            for f in empty_feeders
+        ]
+        control_btns = [
+            ("Re-check & Resume Start", "ROME_PREFLIGHT_RECHECK", "success"),
+            ("Cancel Print", "_ROME_UI_EXEC ACTION=CANCEL_PREFLIGHT", "error"),
+        ]
+        self._emit_ui_prompt(
+            title="ROME Preflight Paused — Empty Feeder(s)",
+            text_lines=[
+                "Required feeder(s) report EMPTY before bed/chamber heat soak: %s." % (empty_labels,),
+                "Load filament into the missing feeder(s), then click 'Re-check & Resume Start' to begin heating and printing:",
+            ],
+            button_groups=[insert_btns, control_btns],
+            footer_buttons=[("Close", "ROME_UI_CLOSE_PROMPT", "secondary")],
+        )
+
+    def _parse_preflight_required_feeders(self, param):
+        """Parse 1-based required feeder list from `TOOLS_USED` (0|1 / false|true list) with `INITIAL_TOOL` fallback."""
+        required = []
+        raw_used = str(param.get("TOOLS_USED", "") or "").strip()
+        if raw_used:
+            for idx, tok in enumerate(raw_used.split(",")):
+                val = tok.strip().lower()
+                if val in ("1", "true", "yes", "on"):
+                    f_num = idx + 1
+                    if 1 <= f_num <= self.tool_count and f_num not in required:
+                        required.append(f_num)
+        raw_init = param.get("INITIAL_TOOL", None)
+        if raw_init is None or str(raw_init).strip() == "":
+            raw_init = param.get("TOOL", None)
+        if raw_init is not None and str(raw_init).strip() != "":
+            try:
+                init_f = int(float(str(raw_init).strip())) + 1
+                if 1 <= init_f <= self.tool_count and init_f not in required:
+                    required.insert(0, init_f)
+            except (TypeError, ValueError):
+                pass
+        if not required:
+            required = [1]
+        return sorted(required)
+
+    def _check_preflight_material_mismatches(self, required_feeders, param):
+        """Compare assigned spool tags against slicer `FILAMENT_TYPE` and `EXTRUDER_TEMP` (>= 25 C delta)."""
+        raw_types = [t.strip() for t in str(param.get("FILAMENT_TYPE", "") or "").split(",") if t.strip()]
+        raw_temps = [t.strip() for t in str(param.get("EXTRUDER_TEMP", "") or "").split(",") if t.strip()]
+        if not raw_temps:
+            raw_temps = [t.strip() for t in str(param.get("EXTRUDER_OTHER_LAYER_TEMP", "") or "").split(",") if t.strip()]
+
+        warnings = []
+        for f_num in required_feeders:
+            tag = self.get_spool_tag(f_num)
+            if tag is None:
+                continue
+            zero_idx = f_num - 1
+            slicer_type = raw_types[zero_idx] if len(raw_types) > zero_idx else (raw_types[0] if raw_types else "")
+            slicer_temp = 0.0
+            raw_t_tok = raw_temps[zero_idx] if len(raw_temps) > zero_idx else (raw_temps[0] if raw_temps else "")
+            if raw_t_tok:
+                try:
+                    slicer_temp = float(raw_t_tok)
+                except (TypeError, ValueError):
+                    slicer_temp = 0.0
+
+            tag_fam = self._normalize_polymer_family(tag["material"])
+            slicer_fam = self._normalize_polymer_family(slicer_type)
+            type_mismatch = bool(slicer_fam and tag_fam and slicer_fam != tag_fam and not (tag_fam == "PC_PA" and slicer_fam in ("PC", "PA")))
+            temp_delta = abs(slicer_temp - float(tag["temp"])) if slicer_temp > 0.0 else 0.0
+            temp_mismatch = bool(slicer_temp > 0.0 and temp_delta >= 25.0)
+            if type_mismatch or temp_mismatch:
+                w_msg = (
+                    "WARNING: ROME Preflight mismatch on Feeder %d (T%d): tagged [%s %dC] vs slicer (%s %.0fC, delta %.0fC)."
+                    % (f_num, zero_idx, tag["material"], tag["temp"], slicer_type or "unspecified", slicer_temp, temp_delta)
+                )
+                warnings.append(w_msg)
+        return warnings
+
+    def cmd_ROME_PREFLIGHT_CHECK(self, param):
+        """G-code `ROME_PREFLIGHT_CHECK`: run early in `START_PRINT` BEFORE bed/chamber heat soak.
+        Verifies required feeders (`TOOLS_USED` or `INITIAL_TOOL`) detect filament; pauses and opens a
+        Mainsail modal before heating if any required feeder is empty, and warns on spool material/temp mismatch."""
+        required = self._parse_preflight_required_feeders(param)
+        self._preflight_required_feeders = list(required)
+        self._preflight_warnings = []
+
+        # Preserve rawparams so `Re-check & Resume Start` can replay START_PRINT cleanly
+        raw_getter = getattr(param, "get_raw_command_parameters", None)
+        if callable(raw_getter):
+            self._preflight_start_rawparams = str(raw_getter() or "").strip()
+        else:
+            params_dict = getattr(param, "get_command_parameters", lambda: {})()
+            self._preflight_start_rawparams = " ".join("%s=%s" % (k, v) for k, v in params_dict.items())
+
+        empty = []
+        certainty = self.get_filament_certainty_state()
+        for f_num in required:
+            is_loaded_here = (certainty == "KNOWN" and int(self.Selected_Filament) == f_num)
+            if not self.feeder_filament_present(f_num) and not is_loaded_here:
+                empty.append(f_num)
+
+        self._preflight_empty_feeders = list(empty)
+        self._dbg_preflight(
+            39,
+            "Preflight checked required feeders=%s | empty=%s | FILAMENT_TYPE='%s'"
+            % (required, empty, str(param.get("FILAMENT_TYPE", "") or "")),
+        )
+
+        if empty:
+            self._preflight_paused = True
+            empty_str = ", ".join("F%d" % (f,) for f in empty)
+            self.gcode.respond_info(
+                "ROME PREFLIGHT PAUSED: Required feeder(s) %s are EMPTY! Paused before bed/chamber heat soak."
+                % (empty_str,)
+            )
+            self._set_display_text("Preflight paused: load %s" % (empty_str,))
+            self._dbg_preflight(40, "Pausing print before heat soak and opening empty-feeder prompt for %s" % (empty,))
+            # Pause virtual_sdcard without moving unhomed axes, open modal, then abort remaining START_PRINT lines
+            if "PAUSE_BASE" in getattr(self.gcode, "gcode_help", {}):
+                self.gcode.run_script_from_command("PAUSE_BASE")
+            elif self.printer.lookup_object("pause_resume", None) is not None:
+                self.gcode.run_script_from_command("PAUSE")
+            self._open_preflight_empty_prompt(empty)
+            raise self.printer.command_error(
+                "ROME Preflight paused before heating: insert filament into %s and click 'Re-check & Resume Start'."
+                % (empty_str,)
+            )
+
+        self._preflight_paused = False
+        warnings = self._check_preflight_material_mismatches(required, param)
+        self._preflight_warnings = list(warnings)
+        if warnings:
+            for w in warnings:
+                self.gcode.respond_info(w)
+            self._set_display_text("WARN: Spool/slicer mismatch! Check console")
+
+    def cmd_ROME_PREFLIGHT_RECHECK(self, param):
+        """G-code `ROME_PREFLIGHT_RECHECK`: re-verify empty feeders from the preflight modal and resume START_PRINT."""
+        self._close_ui_prompt()
+        required = list(self._preflight_required_feeders) or [1]
+        still_empty = [f for f in required if not self.feeder_filament_present(f)]
+        self._preflight_empty_feeders = list(still_empty)
+        if still_empty:
+            self._dbg_preflight(41, "Preflight recheck still missing feeders=%s; re-opening prompt" % (still_empty,))
+            self.gcode.respond_info(
+                "ROME PREFLIGHT: Feeder(s) %s still empty. Load filament and retry."
+                % (", ".join("F%d" % (f,) for f in still_empty),)
+            )
+            self._open_preflight_empty_prompt(still_empty)
+            return
+
+        saved_raw = self._preflight_start_rawparams
+        self._preflight_paused = False
+        self._dbg_preflight(41, "Preflight recheck passed for feeders=%s; restarting START_PRINT and resuming SD print" % (required,))
+        self.gcode.respond_info("ROME PREFLIGHT: All required feeders loaded! Resuming START_PRINT...")
+        if saved_raw:
+            self.gcode.run_script_from_command("START_PRINT " + saved_raw)
+        if "RESUME_BASE" in getattr(self.gcode, "gcode_help", {}):
+            self.gcode.run_script_from_command("RESUME_BASE")
+        elif self.printer.lookup_object("pause_resume", None) is not None:
+            self.gcode.run_script_from_command("RESUME")
+
+    def cmd_ROME_PREFLIGHT_DEBUG(self, param):
+        """G-code `ROME_PREFLIGHT_DEBUG [ENABLE=0|1]`: toggle or query `[ROME-DBG-39..41]` preflight logging."""
+        raw = param.get("ENABLE", None)
+        if raw is not None:
+            self.debug_preflight = str(raw).strip().lower() not in ("0", "false", "no", "off")
+        self.gcode.respond_info("ROME_PREFLIGHT_DEBUG: debug_preflight=%s" % (self.debug_preflight,))
+
+    def cmd_ROME_PREFLIGHT_STATUS(self, param):
+        """G-code `ROME_PREFLIGHT_STATUS`: inspect last ROME preflight check result, spool tags, and debug flag."""
+        spool_str = ", ".join(
+            "F%d=%s" % (i, ("%s/%dC" % (self.spools[i]["material"], self.spools[i]["temp"])) if self.spools.get(i) else "untagged")
+            for i in range(1, self.tool_count + 1)
+        )
+        self.gcode.respond_info(
+            "ROME_PREFLIGHT_STATUS: paused=%s | required=%s | empty=%s | warnings=%d | debug_preflight=%s | spools=[%s]"
+            % (self._preflight_paused, self._preflight_required_feeders, self._preflight_empty_feeders, len(self._preflight_warnings), self.debug_preflight, spool_str)
+        )
+
     def cmd_ROME_UI_DEBUG(self, param):
-        """G-code `ROME_UI_DEBUG [ENABLE=0|1]`: toggle or query `[ROME-DBG-30..37]` UI certainty logging."""
+        """G-code `ROME_UI_DEBUG [ENABLE=0|1]`: toggle or query `[ROME-DBG-30..38]` UI certainty & spool logging."""
         raw = param.get("ENABLE", None)
         if raw is not None:
             self.debug_ui = str(raw).strip().lower() not in ("0", "false", "no", "off")
         self.gcode.respond_info("ROME_UI_DEBUG: debug_ui=%s" % (self.debug_ui,))
 
     def cmd_ROME_UI_STATUS(self, param):
-        """G-code `ROME_UI_STATUS`: inspect 3-state filament certainty, sensor flags, computed `t_macros`,
+        """G-code `ROME_UI_STATUS`: inspect 3-state filament certainty, sensor flags, spool tags, computed `t_macros`,
         and live `gcode_macro T0..T3` `live_t_macros` variables."""
         self.refresh_ui_tool_status(reason="ROME_UI_STATUS")
         certainty, lanes = self.compute_t_macro_visuals()
         th_trig = self.toolhead_filament_sensor_triggered() if self.toolhead_filament_sensor else None
         f_parts = [
-            "F%d=%s" % (idx, self.feeder_filament_present(idx))
+            "F%d=%s%s" % (idx, self.feeder_filament_present(idx), self._format_spool_badge(idx))
             for idx in range(1, self.tool_count + 1)
         ]
         cached_parts = [
@@ -907,8 +1357,8 @@ class ROME:
                 live_parts.append("%s(missing)" % (m_name,))
         lines = [
             "=== ROME_UI_STATUS ===",
-            "certainty=%s | selected_filament=%d | synced_feeders=%s | is_printing_gcode=%s | debug_ui=%s"
-            % (certainty, self.Selected_Filament, sorted(self._synced_feeders), self._is_printing_gcode_active(), self.debug_ui),
+            "certainty=%s | selected_filament=%d | synced_feeders=%s | is_printing_gcode=%s | debug_ui=%s | debug_preflight=%s"
+            % (certainty, self.Selected_Filament, sorted(self._synced_feeders), self._is_printing_gcode_active(), self.debug_ui, self.debug_preflight),
             "last_loaded_temp=%.1fC | toolhead_sensor=%s | rear_feeders=[%s]"
             % (self.last_loaded_temp, th_trig, ", ".join(f_parts)),
             "t_macros=[%s]" % (", ".join(cached_parts),),
@@ -940,6 +1390,11 @@ class ROME:
             "filament_changes": int(self.Filament_Changes),
             "ooze_ex_active": bool(self.is_ooze_ex_active()),
             "armed_by_rome_start_print": bool(self._armed_by_rome_start_print),
+            "preflight_paused": bool(self._preflight_paused),
+            "spools": {
+                "feeder_%d" % (idx,): (dict(self.spools[idx]) if self.spools.get(idx) else None)
+                for idx in range(1, self.tool_count + 1)
+            },
             "t_macros": {m_name: {"active": act, "color": col} for (m_name, act, col) in lanes},
             "live_t_macros": self._read_live_t_macros(),
             "debug": {
@@ -950,6 +1405,7 @@ class ROME:
                 "sync": bool(DEBUG_SYNC),
                 "runout": bool(DEBUG_RUNOUT),
                 "ui": bool(self.debug_ui),
+                "preflight": bool(self.debug_preflight),
             },
         }
 
@@ -1118,6 +1574,9 @@ class ROME:
 
         if cancel:
             self.Homed = False
+            self._preflight_paused = False
+            self._preflight_empty_feeders = []
+            self._set_display_text("")
             if self.toolhead_filament_sensor is not None:
                 self.disable_toolhead_filament_sensor()
             if self.printer.lookup_object("gcode_macro _SKEW_RESET_BYPASS_AFTER_PRINT", None) is not None:
@@ -1405,8 +1864,16 @@ class ROME:
         self.gcode.register_command('ROME_UI_CLOSE_PROMPT', self.cmd_ROME_UI_CLOSE_PROMPT, desc=("Dismiss active Mainsail ROME confirmation modal"))
         self.gcode.register_command('_ROME_UI_EXEC', self.cmd_ROME_UI_EXEC, desc=("Execute confirmed ROME UI modal action after closing prompt"))
         self.gcode.register_command('ROME_INSERT_FILAMENT', self.cmd_ROME_INSERT_FILAMENT, desc=("Grab newly inserted spool at rear feeder and pre-feed reverse bowden"))
-        self.gcode.register_command('ROME_UI_DEBUG', self.cmd_ROME_UI_DEBUG, desc=("Toggle or inspect [ROME-DBG-30..36] UI certainty logging (ENABLE=0|1)"))
-        self.gcode.register_command('ROME_UI_STATUS', self.cmd_ROME_UI_STATUS, desc=("Inspect 3-state ROME filament certainty and live T0..T3 variables"))
+        self.gcode.register_command('ROME_UI_DEBUG', self.cmd_ROME_UI_DEBUG, desc=("Toggle or inspect [ROME-DBG-30..38] UI certainty & spool logging (ENABLE=0|1)"))
+        self.gcode.register_command('ROME_UI_STATUS', self.cmd_ROME_UI_STATUS, desc=("Inspect 3-state ROME filament certainty, spool tags, and live T0..T3 variables"))
+        self.gcode.register_command('ROME_SET_SPOOL', self.cmd_ROME_SET_SPOOL, desc=("Assign persistent material tag and default temp to ROME feeder 1..4"))
+        self.gcode.register_command('ROME_CLEAR_SPOOL', self.cmd_ROME_CLEAR_SPOOL, desc=("Clear persistent material tag on ROME feeder 1..4"))
+        self.gcode.register_command('ROME_SPOOL_MANAGER', self.cmd_ROME_SPOOL_MANAGER, desc=("Open 4-feeder ROME spool material tag overview modal"))
+        self.gcode.register_command('_ROME_SPOOL_TAG_PROMPT', self.cmd_ROME_SPOOL_TAG_PROMPT, desc=("Open material tag picker modal for a ROME feeder"))
+        self.gcode.register_command('ROME_PREFLIGHT_CHECK', self.cmd_ROME_PREFLIGHT_CHECK, desc=("Verify required ROME feeders are loaded and check spool material tags before heat soak"))
+        self.gcode.register_command('ROME_PREFLIGHT_RECHECK', self.cmd_ROME_PREFLIGHT_RECHECK, desc=("Re-verify required feeders after preflight pause and resume START_PRINT"))
+        self.gcode.register_command('ROME_PREFLIGHT_DEBUG', self.cmd_ROME_PREFLIGHT_DEBUG, desc=("Toggle or inspect [ROME-DBG-39..41] preflight check logging (ENABLE=0|1)"))
+        self.gcode.register_command('ROME_PREFLIGHT_STATUS', self.cmd_ROME_PREFLIGHT_STATUS, desc=("Inspect last ROME preflight check state and spool tags"))
 
     def cmd_SELECT_TOOL(self, param):
         """G-code SELECT_TOOL: sync specified feeder (1..tool_count), 0 (unselect all), or -1 (all, requires ALL=1)."""
@@ -1554,6 +2021,7 @@ class ROME:
             self.gcode.run_script_from_command('RESTORE_TOOLHEAD_SETTINGS KEY="start_print"')
 
         self.Homed = False
+        self._set_display_text("")
         self.reset_print_state(cancel=False, reset_infinite_spool=True, origin="ROME_END_PRINT")
         if DEBUG_STATE:
             self.gcode.respond_info("[ROME-DBG-21] Completed ROME_END_PRINT cleanup and scheduled gradual_cooldown")
@@ -2320,6 +2788,13 @@ class ROME:
             self.respond("&&&&&&& change_tool : " + str(tool + 1))
         self.cmd_origin = "rome"
 
+        prev_feeder = int(self.Selected_Filament)
+        next_feeder = int(tool) + 1
+        if prev_feeder > 0:
+            self._set_display_text("Toolchange: Feeder %d -> Feeder %d..." % (prev_feeder, next_feeder))
+        else:
+            self._set_display_text("Toolchange: Loading Feeder %d..." % (next_feeder,))
+
         self._suppress_ui_log = True
         try:
             # change tool
@@ -2340,6 +2815,7 @@ class ROME:
             self._suppress_ui_log = False
             self.refresh_ui_tool_status(reason="change_tool:T%d" % (tool,))
 
+        self._set_display_text("Printing (Feeder %d)" % (next_feeder,))
         self.Filament_Changes = self.Filament_Changes + 1
         if DEBUG_LOAD:
             self.respond("&&&&&&& Change_tool done: " + str(tool + 1))

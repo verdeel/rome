@@ -19,7 +19,7 @@ Reference slicer G-code configuration for **V-Core 3.1 (400) + Beacon + 4-Feeder
 Copy into **Printer Settings -> Custom G-code -> Start G-code** (must keep `START_PRINT ...` on a single line):
 
 ```gcode
-START_PRINT EXTRUDER_TEMP={first_layer_temperature[0]},{first_layer_temperature[1]},{first_layer_temperature[2]},{first_layer_temperature[3]} EXTRUDER_OTHER_LAYER_TEMP={temperature[0]},{temperature[1]},{temperature[2]},{temperature[3]} FAN_PCT={if fan_always_on[0]}{default_fan_speed[0]}{else}0{endif},{if fan_always_on[1]}{default_fan_speed[1]}{else}0{endif},{if fan_always_on[2]}{default_fan_speed[2]}{else}0{endif},{if fan_always_on[3]}{default_fan_speed[3]}{else}0{endif} BED_TEMP={first_layer_bed_temperature[initial_tool]} START_CHAMBER_TEMP={chamber_temperature[initial_tool]} CHAMBER_TEMP={chamber_temperature[initial_tool]} INITIAL_TOOL={initial_tool} TOTAL_LAYER_COUNT={total_layer_count} X0={first_layer_print_min[0]} Y0={first_layer_print_min[1]} X1={first_layer_print_max[0]} Y1={first_layer_print_max[1]} WIPE_TOWER={has_wipe_tower} WIPE_TOWER_X={wipe_tower_x} WIPE_TOWER_Y={wipe_tower_y} WIPE_TOWER_WIDTH={wipe_tower_width} WIPE_TOWER_ROTATION_ANGLE={wipe_tower_rotation_angle}
+START_PRINT EXTRUDER_TEMP={first_layer_temperature[0]},{first_layer_temperature[1]},{first_layer_temperature[2]},{first_layer_temperature[3]} EXTRUDER_OTHER_LAYER_TEMP={temperature[0]},{temperature[1]},{temperature[2]},{temperature[3]} FAN_PCT={if fan_always_on[0]}{default_fan_speed[0]}{else}0{endif},{if fan_always_on[1]}{default_fan_speed[1]}{else}0{endif},{if fan_always_on[2]}{default_fan_speed[2]}{else}0{endif},{if fan_always_on[3]}{default_fan_speed[3]}{else}0{endif} BED_TEMP={first_layer_bed_temperature[initial_tool]} START_CHAMBER_TEMP={chamber_temperature[initial_tool]} CHAMBER_TEMP={chamber_temperature[initial_tool]} INITIAL_TOOL={initial_tool} TOOLS_USED={is_extruder_used[0]},{is_extruder_used[1]},{is_extruder_used[2]},{is_extruder_used[3]} FILAMENT_TYPE={filament_type[initial_extruder]} TOTAL_LAYER_COUNT={total_layer_count} X0={first_layer_print_min[0]} Y0={first_layer_print_min[1]} X1={first_layer_print_max[0]} Y1={first_layer_print_max[1]} WIPE_TOWER={has_wipe_tower} WIPE_TOWER_X={wipe_tower_x} WIPE_TOWER_Y={wipe_tower_y} WIPE_TOWER_WIDTH={wipe_tower_width} WIPE_TOWER_ROTATION_ANGLE={wipe_tower_rotation_angle}
 ```
 
 ### Why Each Token Uses This Exact 4-Extruder Syntax
@@ -27,6 +27,7 @@ START_PRINT EXTRUDER_TEMP={first_layer_temperature[0]},{first_layer_temperature[
 * `FAN_PCT={if fan_always_on[0]}{default_fan_speed[0]}{else}0{endif},...,{if fan_always_on[3]}{default_fan_speed[3]}{else}0{endif}`: SuperSlicer 2.7 uses `default_fan_speed[0..3]` (rather than PrusaSlicer's `min_fan_speed`) for steady-state part cooling, and guarding with `fan_always_on[i]` ensures profiles with `Keep fan always on` unchecked (such as 0%-fan ABS/PC profiles that retain a greyed-out `default_fan_speed` number) pass `0` cleanly. Consumed by `[pid_profiles]` (`klipper_extra/pid_profiles.py`) to select the closest 4D `(FAN_PCT, EXTRUDER_OTHER_LAYER_TEMP, CHAMBER_TEMP, BED_TEMP)` hotend PID profile after `PRIME_BLOB` and across multi-material toolchanges (older G-code files omitting `FAN_PCT` automatically fall back to 3D thermal matching).
 * `BED_TEMP={first_layer_bed_temperature[initial_tool]}` & `CHAMBER_TEMP={chamber_temperature[initial_tool]}`: In a 4-extruder SuperSlicer profile, unindexed `[first_layer_bed_temperature]` expands to a 4-element comma list (`110,110,110,110`) which fails `params.BED_TEMP|float` in native RatOS `START_PRINT`. Indexing by `[initial_tool]` passes a clean scalar temperature.
 * `INITIAL_TOOL={initial_tool}`: Passes the 0-based active initial extruder (`0..3`), which `_USER_START_PRINT_AFTER_HEATING_EXTRUDER` maps to 1-based ROME feeder `1..4` (`LOAD_TOOL TOOL={initial_tool + 1}`).
+* `TOOLS_USED={is_extruder_used[0]},{is_extruder_used[1]},{is_extruder_used[2]},{is_extruder_used[3]}` & `FILAMENT_TYPE={filament_type[initial_extruder]}`: Consumed by `ROME_PREFLIGHT_CHECK` early in `START_PRINT` **before** bed/chamber heat soak begins. Every required feeder (`1..4`) is verified against `feeder_1..4_filament_sensor`; if any required feeder is empty, the print pauses cleanly before heating with a Mainsail confirmation modal (`Insert Spool`, `Re-check & Resume Start`, `Cancel Print`). If a required feeder has a saved `ROME_SET_SPOOL` tag whose polymer family or default temp differs by `>= 25 C`, an unwrapped warning is printed to the console and display status. (Older sliced files omitting `TOOLS_USED` fall back to checking `INITIAL_TOOL`.)
 * `WIPE_TOWER*`: Captured by `ROME_INIT_PRINT` inside `_USER_START_PRINT` so ROME's `ooze_ex` streaks strictly within the active wipe-tower bounds (and automatically disables X-streaking on single-color prints where `WIPE_TOWER=0`).
 
 *(Optional Slicer Tip-Forming Mode: If a profile uses `ROME_START_PRINT COOLING_TUBE_RETRACTION=...` on the line before `START_PRINT`, `rome.py`'s `_armed_by_rome_start_print` latch automatically preserves those mode and wipe-tower parameters through `START_PRINT`.)*
@@ -62,4 +63,20 @@ START_PRINT EXTRUDER_TEMP={first_layer_temperature[0]},{first_layer_temperature[
   SET_PA VALUE=0.03 SMOOTH=0.04
   ```
   *(If a filament profile omits `SET_PA`, `_USER_START_PRINT` automatically resets `extruder` and `rome_extruder_1..4` to `0.03` / `0.04` at print start so stale PA from a prior material is never inherited.)*
+
+---
+
+## 4. Exclude Object, Thumbnails & Moonraker Direct Upload
+
+1. **Exclude Object & Adaptive Bed Meshing (`Print Settings -> Output options`):**
+   - Set **Label objects** to **`OctoPrint comments`** (or **`Firmware-specific`** / Klipper `EXCLUDE_OBJECT_DEFINE` comments).
+   - Moonraker's `[file_manager] enable_object_processing: True` and Klipper's `[exclude_object]` automatically parse object bounds on upload so you can cancel individual failed parts mid-print in Mainsail and keep RatOS adaptive meshing accurate.
+2. **Mainsail G-code Thumbnails (`Printer Settings -> General -> Firmware`):**
+   - **G-code thumbnails:** `32x32, 400x300`
+   - **Format of G-code thumbnails:** `PNG`
+3. **Direct Moonraker Upload (`Physical Printer` gear icon next to Printer preset):**
+   - **Host Type:** `OctoPrint` (or `Moonraker` in SuperSlicer 2.7)
+   - **Hostname, IP or URL:** `http://192.168.0.52`
+   - **API Key / Password:** *(leave blank on trusted LAN)*
+   - Click **Test** to verify Moonraker connectivity, then use **Upload and Print** directly from SuperSlicer.
 
