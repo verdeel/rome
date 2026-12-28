@@ -178,11 +178,11 @@ STALE_MACRO_BUTTON_NAMES = {
 VOLATILE_TOP_KEYS = ("gcodehistory",)
 
 CANONICAL_MAINSAIL_PRESETS = {
-    "cooldownGcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0\nTURN_OFF_HEATERS\nM107",
+    "cooldownGcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0\nSTOP_FILAMENT_DRYER\nTURN_OFF_HEATERS\nM107",
     "presets": {
         "b213a001-5643-4f52-8213-000000000001": {
             "name": "ASA / ABS",
-            "gcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0",
+            "gcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0\nENSURE_DRYER_PREHEAT TEMP=40",
             "values": {
                 "chamber_heater": {"bool": True, "type": "heater", "value": "55"},
                 "extruder": {"bool": False, "type": "heater", "value": "0"},
@@ -191,7 +191,7 @@ CANONICAL_MAINSAIL_PRESETS = {
         },
         "b213a002-5643-4f52-8213-000000000002": {
             "name": "PETG",
-            "gcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0",
+            "gcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0\nENSURE_DRYER_PREHEAT TEMP=40",
             "values": {
                 "chamber_heater": {"bool": True, "type": "heater", "value": "40"},
                 "extruder": {"bool": False, "type": "heater", "value": "0"},
@@ -200,7 +200,7 @@ CANONICAL_MAINSAIL_PRESETS = {
         },
         "b213a003-5643-4f52-8213-000000000003": {
             "name": "PLA",
-            "gcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0",
+            "gcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0\nENSURE_DRYER_PREHEAT TEMP=40",
             "values": {
                 "chamber_heater": {"bool": True, "type": "heater", "value": "30"},
                 "extruder": {"bool": False, "type": "heater", "value": "0"},
@@ -274,7 +274,12 @@ def dump_presets_summary(presets_obj):
                 state = f"{hv.get('value')}C" if hv.get("bool") else "off"
                 val_parts.append(f"{h_key}={state}")
             g_str = str(p.get("gcode", "")).replace("\n", " ; ")
-            lines.append(f"  - {p.get('name', pid):<10} | {', '.join(val_parts)} | gcode='{g_str}'")
+            has_dryer_guard = "ENSURE_DRYER_PREHEAT TEMP=40" in str(p.get("gcode", ""))
+            static_dryer = any("dryer_heater" in k.lower() and bool(vals[k].get("bool")) for k in vals)
+            lines.append(
+                f"  - {p.get('name', pid):<10} | {', '.join(val_parts)} | dryer_guard={has_dryer_guard} "
+                f"| static_dryer_enabled={static_dryer} | gcode='{g_str}'"
+            )
     return "\n".join(lines)
 
 
@@ -993,7 +998,7 @@ def verify_raw_post_payload(raw_json, expected_key, verify_canonical_layout=Fals
     elif expected_key == "presets":
         if not isinstance(val, dict):
             fail("presets value must be a JSON object.")
-        expected_cd = "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0\nTURN_OFF_HEATERS\nM107"
+        expected_cd = "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0\nSTOP_FILAMENT_DRYER\nTURN_OFF_HEATERS\nM107"
         if val.get("cooldownGcode") != expected_cd:
             fail(f"presets.cooldownGcode mismatch: {val.get('cooldownGcode')!r}")
         p_map = val.get("presets")
@@ -1004,6 +1009,7 @@ def verify_raw_post_payload(raw_json, expected_key, verify_canonical_layout=Fals
             "PETG": ("85", "40"),
             "PLA": ("50", "30"),
         }
+        expected_preset_gcode = "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0\nENSURE_DRYER_PREHEAT TEMP=40"
         seen_names = []
         for pid in sorted(p_map.keys()):
             p = p_map[pid]
@@ -1013,14 +1019,16 @@ def verify_raw_post_payload(raw_json, expected_key, verify_canonical_layout=Fals
             seen_names.append(p_name)
             if p_name not in expected_specs:
                 fail(f"Unexpected preset name '{p_name}'.")
-            if p.get("gcode") != "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0":
-                fail(f"Preset '{p_name}' gcode must cancel gradual_cooldown (got {p.get('gcode')!r}).")
+            if p.get("gcode") != expected_preset_gcode:
+                fail(f"Preset '{p_name}' gcode must cancel gradual_cooldown and call ENSURE_DRYER_PREHEAT TEMP=40 (got {p.get('gcode')!r}).")
             vals = p.get("values")
             if not isinstance(vals, dict):
                 fail(f"Preset '{p_name}' values must be a JSON object.")
-            for h_key in vals.keys():
+            for h_key, h_obj in vals.items():
                 if " " in h_key or h_key.startswith("heater_generic"):
                     fail(f"Preset '{p_name}' contains invalid prefixed heater key '{h_key}' (must be short name 'chamber_heater').")
+                if "dryer_heater" in h_key.lower() and isinstance(h_obj, dict) and h_obj.get("bool") is True:
+                    fail(f"Preset '{p_name}' must NOT enable static '{h_key}' in values (would clobber active drying runs).")
             exp_bed, exp_chm = expected_specs[p_name]
             if vals.get("heater_bed") != {"bool": True, "type": "heater", "value": exp_bed}:
                 fail(f"Preset '{p_name}' heater_bed mismatch: {vals.get('heater_bed')}")
@@ -1032,6 +1040,7 @@ def verify_raw_post_payload(raw_json, expected_key, verify_canonical_layout=Fals
         if seen_names != ["ASA / ABS", "PETG", "PLA"]:
             fail(f"Preset order mismatch: expected ['ASA / ABS', 'PETG', 'PLA'], got {seen_names}.")
         dbg_preset(3, f"Pre-POST raw JSON verification passed for presets ({', '.join(seen_names)} + cooldownGcode).")
+        dbg_preset(4, "Verified ENSURE_DRYER_PREHEAT TEMP=40 in all 3 presets and zero static Dryer_heater entries in values.")
 
     elif expected_key == "control":
         if not isinstance(val, dict):
@@ -1336,7 +1345,7 @@ def main():
     for item in summaries:
         print(f"  [{item['color']}] {item['name']:<28} ({item['count']:>2} buttons)")
     print("  [extruder] showPressureAdvance=false, showFirmwareRetraction=false")
-    print("  [presets]  ASA / ABS (110/55C) | PETG (85/40C) | PLA (50/30C) | extruder=off | cooldownGcode set")
+    print("  [presets]  ASA / ABS (110/55C) | PETG (85/40C) | PLA (50/30C) | extruder=off | ENSURE_DRYER_PREHEAT TEMP=40 | STOP_FILAMENT_DRYER cooldown")
     print("  [control]  enableXYHoming=true (combined XY home button enabled; jog/feedrates preserved)")
     if should_apply_layout:
         print(

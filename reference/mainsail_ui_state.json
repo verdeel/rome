@@ -952,10 +952,10 @@
     "mode": "expert"
   },
   "presets": {
-    "cooldownGcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0\nTURN_OFF_HEATERS\nM107",
+    "cooldownGcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0\nSTOP_FILAMENT_DRYER\nTURN_OFF_HEATERS\nM107",
     "presets": {
       "b213a001-5643-4f52-8213-000000000001": {
-        "gcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0",
+        "gcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0\nENSURE_DRYER_PREHEAT TEMP=40",
         "name": "ASA / ABS",
         "values": {
           "chamber_heater": {
@@ -976,7 +976,7 @@
         }
       },
       "b213a002-5643-4f52-8213-000000000002": {
-        "gcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0",
+        "gcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0\nENSURE_DRYER_PREHEAT TEMP=40",
         "name": "PETG",
         "values": {
           "chamber_heater": {
@@ -997,7 +997,7 @@
         }
       },
       "b213a003-5643-4f52-8213-000000000003": {
-        "gcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0",
+        "gcode": "UPDATE_DELAYED_GCODE ID=gradual_cooldown DURATION=0\nENSURE_DRYER_PREHEAT TEMP=40",
         "name": "PLA",
         "values": {
           "chamber_heater": {
