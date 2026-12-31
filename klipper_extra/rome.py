@@ -2023,6 +2023,8 @@ class ROME:
         self.Homed = False
         self._set_display_text("")
         self.reset_print_state(cancel=False, reset_infinite_spool=True, origin="ROME_END_PRINT")
+        if self.printer.lookup_object("save_guard", None) is not None:
+            self.gcode.run_script_from_command("SAVE_GUARD_NOTE_END CANCELLED=0 COOLDOWN=1")
         if DEBUG_STATE:
             self.gcode.respond_info("[ROME-DBG-21] Completed ROME_END_PRINT cleanup and scheduled gradual_cooldown")
 

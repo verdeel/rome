@@ -264,6 +264,7 @@ function link_rome_extras {
         echo "Linking extra files..."
         ln -sf "${SRCDIR}/klipper_extra/rome.py" "${KLIPPY_EXTRAS}/rome.py"
         ln -sf "${SRCDIR}/klipper_extra/pid_profiles.py" "${KLIPPY_EXTRAS}/pid_profiles.py"
+        ln -sf "${SRCDIR}/klipper_extra/save_guard.py" "${KLIPPY_EXTRAS}/save_guard.py"
     else
         echo -e "ERROR: ${KLIPPY_EXTRAS} not found."
         exit 1

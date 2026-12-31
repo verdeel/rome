@@ -514,6 +514,14 @@ else
     echo "  [OK]      ${CROWSNEST_CONF} (${CROWSNEST_SUMMARY})"
 fi
 
+# Ensure Klipper Python extras (rome.py, pid_profiles.py, save_guard.py) are symlinked when ~/klipper/klippy/extras exists
+KLIPPY_EXTRAS_DIR="${HOME}/klipper/klippy/extras"
+if [ -d "${KLIPPY_EXTRAS_DIR}" ]; then
+    ln -sf "${REPO_DIR}/klipper_extra/rome.py" "${KLIPPY_EXTRAS_DIR}/rome.py"
+    ln -sf "${REPO_DIR}/klipper_extra/pid_profiles.py" "${KLIPPY_EXTRAS_DIR}/pid_profiles.py"
+    ln -sf "${REPO_DIR}/klipper_extra/save_guard.py" "${KLIPPY_EXTRAS_DIR}/save_guard.py"
+fi
+
 # Run ~/rome/install.sh to create/refresh symlinks and restart Klipper
 if [ "${SKIP_INSTALL}" -eq 0 ]; then
     dbg 5 "Running '${REPO_DIR}/install.sh' to deploy symlinks and restart Klipper..."

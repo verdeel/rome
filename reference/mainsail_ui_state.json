@@ -677,6 +677,14 @@
             "showInPause": true,
             "showInPrinting": true,
             "showInStandby": true
+          },
+          {
+            "color": "group",
+            "name": "AUTO_SAVE_AFTER_PRINT",
+            "pos": 17,
+            "showInPause": true,
+            "showInPrinting": true,
+            "showInStandby": true
           }
         ],
         "name": "Beacon & Heat Soak",

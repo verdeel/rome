@@ -971,7 +971,13 @@ def verify_raw_post_payload(raw_json, expected_key, verify_canonical_layout=Fals
         beacon_grp = mgs.get("b2130001-5643-4f52-8213-000000000001")
         if isinstance(beacon_grp, dict):
             b_names = {m.get("name") for m in beacon_grp.get("macros", []) if isinstance(m, dict)}
-            req_beacon = {"SYSTEM_STATUS", "CALIBRATE_COMP_PLA", "CALIBRATE_COMP_PETG", "CALIBRATE_COMP_ASA"}
+            req_beacon = {
+                "SYSTEM_STATUS",
+                "CALIBRATE_COMP_PLA",
+                "CALIBRATE_COMP_PETG",
+                "CALIBRATE_COMP_ASA",
+                "AUTO_SAVE_AFTER_PRINT",
+            }
             missing_b = sorted(req_beacon - b_names)
             if missing_b:
                 fail(f"Missing required button(s) in Beacon & Heat Soak: {', '.join(missing_b)}")

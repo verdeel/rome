@@ -6,7 +6,7 @@ Default live printer SSH host: `pi@192.168.0.52` (`~/printer_data/config/` and `
 
 ### A. IDE-Owned Files (Visual Studio -> GitHub -> Pi via Symlinks)
 Edited in Visual Studio, committed to GitHub (`ratos-2.1`), and deployed to the Pi (`pi@192.168.0.52`) via Mainsail Update Manager or `bash ~/rome/scripts/switch_branch.sh ratos-2.1`:
-- `rome/klipper_extra/` — Klipper Python extras (`rome.py`, `pid_profiles.py`), symlinked into `~/klipper/klippy/extras/`.
+- `rome/klipper_extra/` — Klipper Python extras (`rome.py`, `pid_profiles.py`, `save_guard.py`), symlinked into `~/klipper/klippy/extras/`.
 - `rome/klipper_macro/` — ROME base, feeder, hotend, sensor, and MMU configs, symlinked into `~/printer_data/config/rome/`.
 - `rome/printer_custom/` — Active V-Core 3.1 RatOS 2.1.3 printer, tuning, & service overrides (`customconfig.cfg`, `custommacros.cfg`, `customutils.cfg`, `custombeacon.cfg`, `customtuning.cfg`, `buttons.cfg`, `rome.cfg`), symlinked into `~/printer_data/config/` by `install.sh` after backing up any existing local non-symlink files once into `~/printer_data/config/pre_git_backup/`, plus `crowsnest.conf` baseline template seeded as a local host-owned file so Pi-specific `/dev/v4l/by-id/*` camera paths never dirty `~/rome`.
 - `rome/install.sh` & `rome/scripts/` — Symlink installer (`install.sh`), fresh-Pi host config & Crowsnest webcam bootstrapper (`scripts/bootstrap_pi_host.sh`), Pi branch-switch utility (`scripts/switch_branch.sh`), Windows calibration, webcam & Mainsail UI pull utility (`scripts/pull_calibration.ps1` with optional `-AutoPush`), one-click Windows sync launcher (`scripts/sync_from_pi.cmd`), and Python-backed Mainsail v2.20.0 UI + Moonraker webcam restorer/upserter (`scripts/push_mainsail_ui.ps1`, supporting full restore from `reference/mainsail_ui_state.json`, `-ApplyLayout`, and `-GroupsOnly`). All `*.sh` files must retain Unix LF line endings and `*.cmd` files retain Windows CRLF line endings (`.gitattributes`).
@@ -36,12 +36,12 @@ Kept as regular local (non-symlinked) files or Moonraker DB state on the Pi and 
 - Keep `rome/CODEBASE_MAP.md` synchronized whenever files, commands, macros, pins, or dependencies change.
 
 ## 4. Commenting & Documentation Standards
-- Comment every Python class, method, reactor callback, and G-code handler in `klipper_extra/rome.py` and `klipper_extra/pid_profiles.py` with its purpose, expected machine state, parameters, and side effects.
+- Comment every Python class, method, reactor callback, and G-code handler in `klipper_extra/rome.py`, `klipper_extra/pid_profiles.py`, and `klipper_extra/save_guard.py` with its purpose, expected machine state, parameters, and side effects.
 - Comment every G-code macro and variable block edited in `klipper_macro/` and `printer_custom/` clearly, noting external callers if shared outside ROME.
 
 ## 5. Python Diagnostic Output (`klipper_extra/*.py`)
-- Wrap non-error diagnostic console/log messages in easy-to-disable boolean flags (for example `if DEBUG_LOAD:` in `rome.py` or `if self.debug_enabled:` / `DEBUG_pid_profiles` in `pid_profiles.py`) using sequential numbered prefixes (such as `[ROME-DBG-01] ...` or `[PID-DBG-01] ...`) via `self.gcode.respond_info(...)` so execution order and payloads can be verified and toggled off cleanly.
-- Provide or maintain an inspectable G-code status/debug helper command (`ROME_STATUS`, `ROME_UI_STATUS`, `ROME_UI_DEBUG`, `ROME_PREFLIGHT_STATUS`, `ROME_PREFLIGHT_DEBUG`, `PID_PROFILE_STATUS`, `PID_PROFILE_DEBUG`, `COOLING_WATCHDOG_STATUS`, `COOLING_WATCHDOG_DEBUG`, `DRYER_STATUS`, `DRYER_DEBUG`, `SYSTEM_STATUS`) so current internal state variables can be queried from the Mainsail console on demand.
+- Wrap non-error diagnostic console/log messages in easy-to-disable boolean flags (for example `if DEBUG_LOAD:` in `rome.py`, `if self.debug_enabled:` / `DEBUG_pid_profiles` in `pid_profiles.py`, or `if self.debug_enabled:` / `DEBUG_save_guard` in `save_guard.py`) using sequential numbered prefixes (such as `[ROME-DBG-01] ...`, `[PID-DBG-01] ...`, or `[SAVE-DBG-01] ...`) via `self.gcode.respond_info(...)` so execution order and payloads can be verified and toggled off cleanly.
+- Provide or maintain an inspectable G-code status/debug helper command (`ROME_STATUS`, `ROME_UI_STATUS`, `ROME_UI_DEBUG`, `ROME_PREFLIGHT_STATUS`, `ROME_PREFLIGHT_DEBUG`, `PID_PROFILE_STATUS`, `PID_PROFILE_DEBUG`, `SAVE_GUARD_STATUS`, `SAVE_GUARD_DEBUG`, `COOLING_WATCHDOG_STATUS`, `COOLING_WATCHDOG_DEBUG`, `DRYER_STATUS`, `DRYER_DEBUG`, `SYSTEM_STATUS`) so current internal state variables can be queried from the Mainsail console on demand.
 - Leave error and fault messages unwrapped so failures remain visible.
 
 ## 6. SuperSlicer 2.7 4-Feeder `START_PRINT` Contract (RatOS 2.1.3)
