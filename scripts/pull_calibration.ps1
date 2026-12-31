@@ -582,6 +582,136 @@ if __name__ == "__main__":
 
 $results += Invoke-MoonrakerWebcamsExport -DbgFetchStep 13 -DbgSaveStep 14
 
+# 7. custom.css (Moonraker GET /server/files/config/.theme/custom.css -> reference/custom.css, pure LF)
+function Invoke-ThemeCustomCssExport {
+    param(
+        [Parameter(Mandatory = $true)][int]$DbgFetchStep,
+        [Parameter(Mandatory = $true)][int]$DbgSaveStep
+    )
+
+    $fileName = "custom.css"
+    $destPath = Join-Path $referenceDir $fileName
+    $stagePath = Join-Path $referenceDir ".${fileName}.pull_tmp"
+
+    if (($env:ROME_SKIP_SCP_FOR_TEST -eq "1") -and [string]::IsNullOrWhiteSpace($env:ROME_MOCK_PULL_CUSTOM_CSS)) {
+        return [PSCustomObject]@{
+            FileName = $fileName
+            Status   = "Skipped (test mode without mock custom.css)"
+            Bytes    = 0
+            Updated  = $false
+        }
+    }
+
+    if (Test-Path -LiteralPath $stagePath) {
+        Remove-Item -LiteralPath $stagePath -Force -ErrorAction SilentlyContinue
+    }
+
+    Write-PullDebug -Step $DbgFetchStep -Message "Syncing Mainsail '.theme/custom.css' from '$httpHost' via Python..."
+
+    $pyThemePull = @'
+import os
+import sys
+import urllib.error
+import urllib.request
+
+
+def main():
+    http_host = sys.argv[1]
+    stage_path = sys.argv[2]
+    mock_path = os.environ.get("ROME_MOCK_PULL_CUSTOM_CSS", "").strip()
+
+    raw_text = None
+    if mock_path:
+        with open(mock_path, "r", encoding="utf-8") as f:
+            raw_text = f.read()
+    else:
+        candidates = [f"http://{http_host}"]
+        if ":" not in http_host.rsplit("]", 1)[-1]:
+            candidates.append(f"http://{http_host}:7125")
+
+        last_err = None
+        for base in candidates:
+            url = f"{base}/server/files/config/.theme/custom.css"
+            req = urllib.request.Request(url, method="GET")
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    raw_text = resp.read().decode("utf-8")
+                    break
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    print("__SKIPPED_404__")
+                    sys.exit(0)
+                last_err = f"HTTP {e.code} from {url}"
+                break
+            except Exception as e:
+                last_err = f"{url}: {e}"
+                continue
+
+        if raw_text is None:
+            sys.stderr.write(f"Failed to GET Moonraker .theme/custom.css ({last_err})\n")
+            sys.exit(1)
+
+    normalized = raw_text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n") + "\n"
+    with open(stage_path, "wb") as f:
+        f.write(normalized.encode("utf-8"))
+    print("__UPDATED__")
+
+
+if __name__ == "__main__":
+    main()
+'@
+
+    $localPrevEap = $ErrorActionPreference
+    $prevPyUtf8 = $env:PYTHONUTF8
+    $prevPyEnc = $env:PYTHONIOENCODING
+    $ErrorActionPreference = "Continue"
+    $env:PYTHONUTF8 = "1"
+    $env:PYTHONIOENCODING = "utf-8"
+    try {
+        $pyOut = $pyThemePull | & $pythonCmd.Source -B - $httpHost $stagePath 2>&1
+        $pyCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $localPrevEap
+        $env:PYTHONUTF8 = $prevPyUtf8
+        $env:PYTHONIOENCODING = $prevPyEnc
+    }
+
+    $pyText = ($pyOut | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
+    if ($pyCode -ne 0) {
+        if (Test-Path -LiteralPath $stagePath) {
+            Remove-Item -LiteralPath $stagePath -Force -ErrorAction SilentlyContinue
+        }
+        $detail = if ([string]::IsNullOrWhiteSpace($pyText)) { "python exited with code $pyCode" } else { $pyText.Trim() }
+        Write-Error "PULL ERROR: Failed to pull '.theme/custom.css' from '$httpHost': $detail"
+        exit 1
+    }
+
+    if ($pyText -match "__SKIPPED_404__") {
+        if (Test-Path -LiteralPath $stagePath) {
+            Remove-Item -LiteralPath $stagePath -Force -ErrorAction SilentlyContinue
+        }
+        Write-PullDebug -Step $DbgSaveStep -Message "Moonraker '.theme/custom.css' returned HTTP 404; skipping cleanly."
+        return [PSCustomObject]@{
+            FileName = $fileName
+            Status   = "Skipped (.theme/custom.css not present on Pi)"
+            Bytes    = 0
+            Updated  = $false
+        }
+    }
+
+    Move-Item -LiteralPath $stagePath -Destination $destPath -Force
+    $sizeBytes = (Get-Item -LiteralPath $destPath).Length
+    Write-PullDebug -Step $DbgSaveStep -Message "Synced pure-LF '.theme/custom.css' to '$destPath' ($sizeBytes bytes)."
+    return [PSCustomObject]@{
+        FileName = $fileName
+        Status   = "Updated"
+        Bytes    = $sizeBytes
+        Updated  = $true
+    }
+}
+
+$results += Invoke-ThemeCustomCssExport -DbgFetchStep 15 -DbgSaveStep 16
+
 # Non-destructive credential keyword check (AGENTS.md: never commit secrets/tokens/passwords)
 $secretPattern = "(?i)^\s*[""']?(api_key|bot_token|password|passwd|webhook_url|access_token|secret)[""']?\s*[:=]"
 $secretWarnings = @()
@@ -656,7 +786,8 @@ if ($AutoPush.IsPresent) {
         "reference/ratos-variables.cfg",
         "reference/crowsnest.conf",
         "reference/mainsail_ui_state.json",
-        "reference/moonraker_webcams.json"
+        "reference/moonraker_webcams.json",
+        "reference/custom.css"
     )
 
     $activeHostRefPaths = @()

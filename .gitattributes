@@ -1,3 +1,4 @@
-# Preserve Unix LF line endings on Raspberry Pi shell scripts and Windows CRLF on batch wrappers
+# Preserve Unix LF line endings on Raspberry Pi shell scripts / Mainsail CSS and Windows CRLF on batch wrappers
 *.sh text eol=lf
+*.css text eol=lf
 *.cmd text eol=crlf

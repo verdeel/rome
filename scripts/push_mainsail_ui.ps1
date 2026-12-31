@@ -85,6 +85,7 @@ $referenceDir = Join-Path $romeRoot "reference"
 $groupsJsonPath = Join-Path $referenceDir "mainsail_macro_groups.json"
 $uiStateJsonPath = Join-Path $referenceDir "mainsail_ui_state.json"
 $webcamsJsonPath = Join-Path $referenceDir "moonraker_webcams.json"
+$customCssPath = Join-Path $referenceDir "custom.css"
 
 if (-not (Test-Path -LiteralPath $groupsJsonPath)) {
     Write-Error "UI PUSH ERROR: Static macro group definition not found at '$groupsJsonPath'."
@@ -144,6 +145,27 @@ import urllib.request
 DEBUG_mainsail_layout = False
 DEBUG_mainsail_presets = False
 DEBUG_mainsail_control = False
+DEBUG_mainsail_theme = False
+
+THEME_PALETTE_SPECS = (
+    ("White", "f8fafc", (248, 250, 252), "dark", "#111827", ""),
+    ("Natural", "e2e8f0", (226, 232, 240), "dark", "#111827", ""),
+    ("Silver", "9ca3af", (156, 163, 175), "dark", "#111827", ""),
+    ("Yellow", "facc15", (250, 204, 21), "dark", "#111827", ""),
+    ("Amber", "f59e0b", (245, 158, 11), "dark", "#111827", ""),
+    ("RatRig Lime", "84cc16", (132, 204, 22), "dark", "#111827", ""),
+    ("Cyan", "06b6d4", (6, 182, 212), "dark", "#111827", ""),
+    ("Black", "18181b", (24, 24, 27), "light", "#ffffff", "#52525b"),
+    ("Charcoal", "4b5563", (75, 85, 99), "light", "#ffffff", "#52525b"),
+    ("Red", "dc2626", (220, 38, 38), "light", "#ffffff", ""),
+    ("Orange", "ea580c", (234, 88, 12), "light", "#ffffff", ""),
+    ("Green", "16a34a", (22, 163, 74), "light", "#ffffff", ""),
+    ("Blue", "2563eb", (37, 99, 235), "light", "#ffffff", ""),
+    ("Navy", "1e3a8a", (30, 58, 138), "light", "#ffffff", "#52525b"),
+    ("Purple", "9333ea", (147, 51, 234), "light", "#ffffff", ""),
+    ("Magenta", "db2777", (219, 39, 119), "light", "#ffffff", ""),
+    ("Brown", "92400e", (146, 64, 14), "light", "#ffffff", ""),
+)
 
 REQUIRED_VIEWPORTS = ("mobile", "tablet", "desktop", "widescreen")
 VIEWPORT_LAYOUT_GROUPS = (
@@ -240,6 +262,30 @@ def dbg_preset(step, msg):
 def dbg_ctrl(step, msg):
     if DEBUG_mainsail_control:
         print(f"[CTRL-DBG-{step:02d}] {msg}")
+
+
+def dbg_theme(step, msg):
+    if DEBUG_mainsail_theme:
+        print(f"[THEME-DBG-{step:02d}] {msg}")
+
+
+def dump_theme_palette_summary(css_text):
+    """Return an inspectable multi-line summary of `.theme/custom.css` swatch coverage,
+    contrast pairings, hollow-ring mask, and Vuetify disabled-while-printing overrides."""
+    dark_text_swatches = [n for (n, h, _, c, _, _) in THEME_PALETTE_SPECS if c == "dark" and f"#{h}" in css_text]
+    light_text_swatches = [n for (n, h, _, c, _, _) in THEME_PALETTE_SPECS if c == "light" and f"#{h}" in css_text]
+    bordered_dark = [n for (n, h, _, _, _, b) in THEME_PALETTE_SPECS if b and f"#{h}" in css_text]
+    has_ring_mask = "radial-gradient(" in css_text and 'style*="rgba("' in css_text
+    has_disabled_override = ".theme--dark.v-btn.v-btn--disabled.v-btn--has-bg" in css_text
+    has_orange_fallback = "rgb(34, 197, 94)" in css_text and "#f97316" in css_text
+    lines = [
+        f"  total_swatches={len(dark_text_swatches) + len(light_text_swatches)}/{len(THEME_PALETTE_SPECS)} "
+        f"| ring_mask={has_ring_mask} | disabled_print_override={has_disabled_override} | untagged_orange_fallback={has_orange_fallback}",
+        f"  dark_text (#111827) [{len(dark_text_swatches)}]: {', '.join(dark_text_swatches)}",
+        f"  light_text (#ffffff) [{len(light_text_swatches)}]: {', '.join(light_text_swatches)}",
+        f"  dark_card_border (#52525b) [{len(bordered_dark)}]: {', '.join(bordered_dark)}",
+    ]
+    return "\n".join(lines)
 
 
 def dump_control_summary(control_obj):
@@ -341,6 +387,87 @@ def http_post_raw_json(url, raw_json_str, timeout_sec=10):
         if resp.status not in (200, 201):
             raise RuntimeError(f"Unexpected HTTP status {resp.status} on POST {url}: {raw_resp}")
         return raw_resp
+
+
+def http_upload_config_file(active_base, rel_dir, filename, content_bytes, content_type="text/css", timeout_sec=10):
+    """Upload a file into Moonraker `root=config` (e.g. `path=.theme`, `custom.css`) via RFC 7578 multipart POST."""
+    boundary = "----VCoreRomeThemeBoundary7MA4YWxkTrZu0gW"
+    crlf = b"\r\n"
+    parts = [
+        b"--" + boundary.encode("ascii"),
+        b'Content-Disposition: form-data; name="root"',
+        b"",
+        b"config",
+        b"--" + boundary.encode("ascii"),
+        b'Content-Disposition: form-data; name="path"',
+        b"",
+        rel_dir.encode("utf-8"),
+        b"--" + boundary.encode("ascii"),
+        f'Content-Disposition: form-data; name="file"; filename="{filename}"'.encode("utf-8"),
+        f"Content-Type: {content_type}".encode("utf-8"),
+        b"",
+        content_bytes,
+        b"--" + boundary.encode("ascii") + b"--",
+        b"",
+    ]
+    body = crlf.join(parts)
+    req = urllib.request.Request(
+        f"{active_base}/server/files/upload",
+        data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+        raw_resp = resp.read().decode("utf-8", errors="replace")
+        if resp.status not in (200, 201):
+            raise RuntimeError(f"Unexpected HTTP status {resp.status} uploading {rel_dir}/{filename}: {raw_resp}")
+        return raw_resp
+
+
+def verify_and_upload_custom_css(active_base, custom_css_path, is_dry_run):
+    """Verify `reference/custom.css` pure-LF line endings, scoping, hollow-ring mask, Vuetify disabled override,
+    and full palette coverage before uploading to Moonraker `config/.theme/custom.css`."""
+    if not custom_css_path or not os.path.isfile(custom_css_path):
+        fail(f"Mainsail theme stylesheet not found at '{custom_css_path}'.")
+
+    raw_bytes = open(custom_css_path, "rb").read()
+    if b"\r\n" in raw_bytes:
+        fail(f"CRLF bytes detected in '{custom_css_path}' (must remain pure Unix LF).")
+    css_text = raw_bytes.decode("utf-8")
+    dbg_theme(1, f"Loaded '{custom_css_path}' ({len(raw_bytes)} bytes, pure LF).")
+
+    if ".consoleScrollContainer" not in css_text:
+        fail("custom.css is missing preserved '.consoleScrollContainer' console font rule.")
+    if "._btn-group" not in css_text or "._extruderColorState" not in css_text:
+        fail("custom.css must be scoped to '._btn-group' and '._extruderColorState'.")
+    if 'style*="rgba("' not in css_text or "radial-gradient(" not in css_text:
+        fail("custom.css is missing hollow-ring rgba(...) radial-gradient mask rule.")
+    if ".theme--dark.v-btn.v-btn--disabled.v-btn--has-bg" not in css_text:
+        fail("custom.css is missing Vuetify '.theme--dark.v-btn.v-btn--disabled.v-btn--has-bg' printing override.")
+    if "rgb(34, 197, 94)" not in css_text or "#f97316" not in css_text:
+        fail("custom.css is missing default orange active-button fallback for untagged #22c55e.")
+
+    for sw_name, hex6, (r, g, b), _, text_hex, border_hex in THEME_PALETTE_SPECS:
+        rgb_tok = f"rgb({r}, {g}, {b})"
+        rgba_tok = f"rgba({r}, {g}, {b},"
+        if f"#{hex6}" not in css_text or rgb_tok not in css_text or rgba_tok not in css_text:
+            fail(f"custom.css is missing active/dot/ring rules for palette swatch '{sw_name}' (#{hex6}).")
+        if text_hex not in css_text:
+            fail(f"custom.css is missing contrast text color '{text_hex}' for '{sw_name}'.")
+        if border_hex and border_hex not in css_text:
+            fail(f"custom.css is missing dark-card border '{border_hex}' for '{sw_name}'.")
+
+    if DEBUG_mainsail_theme:
+        dbg_theme(2, "Verified custom.css palette & scoping:\n" + dump_theme_palette_summary(css_text))
+
+    if not is_dry_run and active_base:
+        dbg_theme(3, f"Uploading '{custom_css_path}' -> POST {active_base}/server/files/upload (root=config, path=.theme)...")
+        http_upload_config_file(active_base, ".theme", "custom.css", raw_bytes, content_type="text/css", timeout_sec=10)
+        dbg_theme(4, f"Uploaded .theme/custom.css ({len(raw_bytes)} bytes) to '{active_base}'.")
+        return f"uploaded .theme/custom.css ({len(raw_bytes)} bytes, {len(THEME_PALETTE_SPECS)} swatches)"
+
+    dbg_theme(3, f"DryRun verified .theme/custom.css ({len(raw_bytes)} bytes, {len(THEME_PALETTE_SPECS)} swatches).")
+    return f"verified dry-run .theme/custom.css ({len(raw_bytes)} bytes, {len(THEME_PALETTE_SPECS)} swatches)"
 
 
 def normalize_string_list(val):
@@ -1185,7 +1312,7 @@ def ensure_moonraker_webcam(active_base, webcams_json_path, is_dry_run):
 
 
 def main():
-    global DEBUG_mainsail_layout, DEBUG_mainsail_presets, DEBUG_mainsail_control
+    global DEBUG_mainsail_layout, DEBUG_mainsail_presets, DEBUG_mainsail_control, DEBUG_mainsail_theme
     clean_host = sys.argv[1]
     mode = sys.argv[2]
     is_dry_run = sys.argv[3] == "1"
@@ -1193,9 +1320,11 @@ def main():
         DEBUG_mainsail_layout = True
         DEBUG_mainsail_presets = True
         DEBUG_mainsail_control = True
+        DEBUG_mainsail_theme = True
     groups_json_path = sys.argv[5]
     ui_state_json_path = sys.argv[6]
     webcams_json_path = sys.argv[7]
+    custom_css_path = sys.argv[8] if len(sys.argv) > 8 else ""
 
     with open(groups_json_path, "r", encoding="utf-8") as f:
         desired_payload = json.load(f)
@@ -1337,6 +1466,11 @@ def main():
         webcams_json_path=webcams_json_path,
         is_dry_run=is_dry_run,
     )
+    theme_status = verify_and_upload_custom_css(
+        active_base=active_base,
+        custom_css_path=custom_css_path,
+        is_dry_run=is_dry_run,
+    )
 
     if mode == "full_restore":
         mode_banner = "Full UI State Restore"
@@ -1359,6 +1493,7 @@ def main():
             "tablet: misc above toolhead | pc: machine-settings bottom of miniconsole col"
         )
     print(f"  [webcam]   {webcam_status}")
+    print(f"  [theme]    {theme_status}")
     print(f"  [keys]     {', '.join(keys_to_write)}")
     print("")
     print(f"Macro groups JSON: {groups_json_path}")
@@ -1380,7 +1515,7 @@ $prevPyEnc = $env:PYTHONIOENCODING
 $env:PYTHONUTF8 = "1"
 $env:PYTHONIOENCODING = "utf-8"
 try {
-    $pyEngine | & $pythonCmd.Source -B - $cleanHost $effectiveMode $dryRunArg $debugArg $groupsJsonPath $uiStateJsonPath $webcamsJsonPath
+    $pyEngine | & $pythonCmd.Source -B - $cleanHost $effectiveMode $dryRunArg $debugArg $groupsJsonPath $uiStateJsonPath $webcamsJsonPath $customCssPath
     $pyExit = $LASTEXITCODE
 } finally {
     $env:PYTHONUTF8 = $prevPyUtf8

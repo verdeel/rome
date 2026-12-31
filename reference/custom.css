@@ -1,0 +1,445 @@
+.consoleScrollContainer,
+.consoleTable {
+  font-family: monospace;
+  font-size: 13px;
+}
+
+/* ==========================================================================
+ * V-Core 3.1 + 4-Feeder ROME — Scoped Mainsail v2.20.0 Extruder Tool Bar CSS
+ * Scoped strictly to ExtruderControlPanelTools (._btn-group + ._extruderColorState):
+ *   1. Hollow ring (<hex6>fe -> inline rgba(...)): tagged spool, rear sensor empty
+ *   2. Solid dot (<hex6> -> inline rgb(...)): tagged spool, rear sensor triggered
+ *   3. Active full-button fill: active filament color + paired contrast label text
+ *   4. Disabled-while-printing override: keeps T0..T3 unclickable yet 100% vibrant
+ * ========================================================================== */
+
+._btn-group .v-btn:has(._extruderColorState) {
+  opacity: 1 !important;
+  font-weight: 600;
+}
+
+._btn-group .v-btn ._extruderColorState {
+  opacity: 1 !important;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+/* Inactive T0..T3 buttons while printing (v-btn--disabled): stay unclickable without grey wash-out */
+._btn-group .theme--dark.v-btn.v-btn--disabled:has(._extruderColorState):not([style*="background-color"]):not(.primary),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg:has(._extruderColorState):not([style*="background-color"]):not(.primary) {
+  background-color: #272727 !important;
+  color: rgba(255, 255, 255, 0.88) !important;
+  opacity: 1 !important;
+}
+
+/* 1. Hollow-ring tokens (<hex6>fe -> CSSOM serializes as rgba(R, G, B, ...)) */
+._btn-group .v-btn ._extruderColorState[style*="rgba("] {
+  border-color: transparent !important;
+  -webkit-mask: radial-gradient(circle, transparent 41%, #000 48%);
+  mask: radial-gradient(circle, transparent 41%, #000 48%);
+}
+
+/* Dark-swatch border definition on solid dots & hollow rings against dark #272727 buttons */
+._btn-group .v-btn:not([style*="background-color"]):not(.primary) ._extruderColorState[style*="rgb(24, 24, 27)"],
+._btn-group .v-btn:not([style*="background-color"]):not(.primary) ._extruderColorState[style*="rgb(75, 85, 99)"],
+._btn-group .v-btn:not([style*="background-color"]):not(.primary) ._extruderColorState[style*="rgb(30, 58, 138)"] {
+  border: 1.5px solid #52525b !important;
+}
+
+._btn-group .v-btn:not([style*="background-color"]):not(.primary) ._extruderColorState[style*="rgba(24, 24, 27,"],
+._btn-group .v-btn:not([style*="background-color"]):not(.primary) ._extruderColorState[style*="rgba(75, 85, 99,"],
+._btn-group .v-btn:not([style*="background-color"]):not(.primary) ._extruderColorState[style*="rgba(30, 58, 138,"] {
+  filter: drop-shadow(0 0 0.85px #71717a);
+}
+
+/* Default orange active-button fallback when active feeder is untagged (#22c55e -> rgb(34, 197, 94)) */
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(34, 197, 94)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(34, 197, 94)"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgb(34, 197, 94)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgb(34, 197, 94)"]) {
+  background-color: #f97316 !important;
+  color: #ffffff !important;
+  opacity: 1 !important;
+}
+
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgb(34, 197, 94)"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgb(34, 197, 94)"] {
+  border: 2px solid #ffffff !important;
+}
+
+/* Swatch: White (#f8fafc / rgb(248, 250, 252) -> dark #111827 text) */
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(248, 250, 252)"]),
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(248, 250, 252,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(248, 250, 252)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(248, 250, 252,"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgb(248, 250, 252)"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgba(248, 250, 252,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgb(248, 250, 252)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgba(248, 250, 252,"]) {
+  background-color: #f8fafc !important;
+  color: #111827 !important;
+  opacity: 1 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgb(248, 250, 252)"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgb(248, 250, 252)"] {
+  border: 2px solid #111827 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgba(248, 250, 252,"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgba(248, 250, 252,"] {
+  background-color: #111827 !important;
+}
+
+/* Swatch: Natural (#e2e8f0 / rgb(226, 232, 240) -> dark #111827 text) */
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(226, 232, 240)"]),
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(226, 232, 240,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(226, 232, 240)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(226, 232, 240,"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgb(226, 232, 240)"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgba(226, 232, 240,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgb(226, 232, 240)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgba(226, 232, 240,"]) {
+  background-color: #e2e8f0 !important;
+  color: #111827 !important;
+  opacity: 1 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgb(226, 232, 240)"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgb(226, 232, 240)"] {
+  border: 2px solid #111827 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgba(226, 232, 240,"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgba(226, 232, 240,"] {
+  background-color: #111827 !important;
+}
+
+/* Swatch: Silver (#9ca3af / rgb(156, 163, 175) -> dark #111827 text) */
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(156, 163, 175)"]),
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(156, 163, 175,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(156, 163, 175)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(156, 163, 175,"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgb(156, 163, 175)"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgba(156, 163, 175,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgb(156, 163, 175)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgba(156, 163, 175,"]) {
+  background-color: #9ca3af !important;
+  color: #111827 !important;
+  opacity: 1 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgb(156, 163, 175)"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgb(156, 163, 175)"] {
+  border: 2px solid #111827 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgba(156, 163, 175,"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgba(156, 163, 175,"] {
+  background-color: #111827 !important;
+}
+
+/* Swatch: Yellow (#facc15 / rgb(250, 204, 21) -> dark #111827 text) */
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(250, 204, 21)"]),
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(250, 204, 21,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(250, 204, 21)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(250, 204, 21,"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgb(250, 204, 21)"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgba(250, 204, 21,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgb(250, 204, 21)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgba(250, 204, 21,"]) {
+  background-color: #facc15 !important;
+  color: #111827 !important;
+  opacity: 1 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgb(250, 204, 21)"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgb(250, 204, 21)"] {
+  border: 2px solid #111827 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgba(250, 204, 21,"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgba(250, 204, 21,"] {
+  background-color: #111827 !important;
+}
+
+/* Swatch: Amber (#f59e0b / rgb(245, 158, 11) -> dark #111827 text) */
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(245, 158, 11)"]),
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(245, 158, 11,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(245, 158, 11)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(245, 158, 11,"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgb(245, 158, 11)"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgba(245, 158, 11,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgb(245, 158, 11)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgba(245, 158, 11,"]) {
+  background-color: #f59e0b !important;
+  color: #111827 !important;
+  opacity: 1 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgb(245, 158, 11)"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgb(245, 158, 11)"] {
+  border: 2px solid #111827 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgba(245, 158, 11,"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgba(245, 158, 11,"] {
+  background-color: #111827 !important;
+}
+
+/* Swatch: RatRig Lime (#84cc16 / rgb(132, 204, 22) -> dark #111827 text) */
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(132, 204, 22)"]),
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(132, 204, 22,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(132, 204, 22)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(132, 204, 22,"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgb(132, 204, 22)"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgba(132, 204, 22,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgb(132, 204, 22)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgba(132, 204, 22,"]) {
+  background-color: #84cc16 !important;
+  color: #111827 !important;
+  opacity: 1 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgb(132, 204, 22)"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgb(132, 204, 22)"] {
+  border: 2px solid #111827 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgba(132, 204, 22,"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgba(132, 204, 22,"] {
+  background-color: #111827 !important;
+}
+
+/* Swatch: Cyan (#06b6d4 / rgb(6, 182, 212) -> dark #111827 text) */
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(6, 182, 212)"]),
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(6, 182, 212,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(6, 182, 212)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(6, 182, 212,"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgb(6, 182, 212)"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgba(6, 182, 212,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgb(6, 182, 212)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgba(6, 182, 212,"]) {
+  background-color: #06b6d4 !important;
+  color: #111827 !important;
+  opacity: 1 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgb(6, 182, 212)"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgb(6, 182, 212)"] {
+  border: 2px solid #111827 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgba(6, 182, 212,"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgba(6, 182, 212,"] {
+  background-color: #111827 !important;
+}
+
+/* Swatch: Black (#18181b / rgb(24, 24, 27) -> light #ffffff text) */
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(24, 24, 27)"]),
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(24, 24, 27,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(24, 24, 27)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(24, 24, 27,"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgb(24, 24, 27)"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgba(24, 24, 27,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgb(24, 24, 27)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgba(24, 24, 27,"]) {
+  background-color: #18181b !important;
+  color: #ffffff !important;
+  opacity: 1 !important;
+  border: 1px solid #52525b !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgb(24, 24, 27)"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgb(24, 24, 27)"] {
+  border: 2px solid #ffffff !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgba(24, 24, 27,"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgba(24, 24, 27,"] {
+  background-color: #ffffff !important;
+}
+
+/* Swatch: Charcoal (#4b5563 / rgb(75, 85, 99) -> light #ffffff text) */
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(75, 85, 99)"]),
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(75, 85, 99,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(75, 85, 99)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(75, 85, 99,"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgb(75, 85, 99)"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgba(75, 85, 99,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgb(75, 85, 99)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgba(75, 85, 99,"]) {
+  background-color: #4b5563 !important;
+  color: #ffffff !important;
+  opacity: 1 !important;
+  border: 1px solid #52525b !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgb(75, 85, 99)"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgb(75, 85, 99)"] {
+  border: 2px solid #ffffff !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgba(75, 85, 99,"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgba(75, 85, 99,"] {
+  background-color: #ffffff !important;
+}
+
+/* Swatch: Red (#dc2626 / rgb(220, 38, 38) -> light #ffffff text) */
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(220, 38, 38)"]),
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(220, 38, 38,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(220, 38, 38)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(220, 38, 38,"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgb(220, 38, 38)"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgba(220, 38, 38,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgb(220, 38, 38)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgba(220, 38, 38,"]) {
+  background-color: #dc2626 !important;
+  color: #ffffff !important;
+  opacity: 1 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgb(220, 38, 38)"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgb(220, 38, 38)"] {
+  border: 2px solid #ffffff !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgba(220, 38, 38,"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgba(220, 38, 38,"] {
+  background-color: #ffffff !important;
+}
+
+/* Swatch: Orange (#ea580c / rgb(234, 88, 12) -> light #ffffff text) */
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(234, 88, 12)"]),
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(234, 88, 12,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(234, 88, 12)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(234, 88, 12,"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgb(234, 88, 12)"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgba(234, 88, 12,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgb(234, 88, 12)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgba(234, 88, 12,"]) {
+  background-color: #ea580c !important;
+  color: #ffffff !important;
+  opacity: 1 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgb(234, 88, 12)"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgb(234, 88, 12)"] {
+  border: 2px solid #ffffff !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgba(234, 88, 12,"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgba(234, 88, 12,"] {
+  background-color: #ffffff !important;
+}
+
+/* Swatch: Green (#16a34a / rgb(22, 163, 74) -> light #ffffff text) */
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(22, 163, 74)"]),
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(22, 163, 74,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(22, 163, 74)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(22, 163, 74,"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgb(22, 163, 74)"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgba(22, 163, 74,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgb(22, 163, 74)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgba(22, 163, 74,"]) {
+  background-color: #16a34a !important;
+  color: #ffffff !important;
+  opacity: 1 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgb(22, 163, 74)"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgb(22, 163, 74)"] {
+  border: 2px solid #ffffff !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgba(22, 163, 74,"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgba(22, 163, 74,"] {
+  background-color: #ffffff !important;
+}
+
+/* Swatch: Blue (#2563eb / rgb(37, 99, 235) -> light #ffffff text) */
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(37, 99, 235)"]),
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(37, 99, 235,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(37, 99, 235)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(37, 99, 235,"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgb(37, 99, 235)"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgba(37, 99, 235,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgb(37, 99, 235)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgba(37, 99, 235,"]) {
+  background-color: #2563eb !important;
+  color: #ffffff !important;
+  opacity: 1 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgb(37, 99, 235)"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgb(37, 99, 235)"] {
+  border: 2px solid #ffffff !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgba(37, 99, 235,"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgba(37, 99, 235,"] {
+  background-color: #ffffff !important;
+}
+
+/* Swatch: Navy (#1e3a8a / rgb(30, 58, 138) -> light #ffffff text) */
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(30, 58, 138)"]),
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(30, 58, 138,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(30, 58, 138)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(30, 58, 138,"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgb(30, 58, 138)"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgba(30, 58, 138,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgb(30, 58, 138)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgba(30, 58, 138,"]) {
+  background-color: #1e3a8a !important;
+  color: #ffffff !important;
+  opacity: 1 !important;
+  border: 1px solid #52525b !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgb(30, 58, 138)"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgb(30, 58, 138)"] {
+  border: 2px solid #ffffff !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgba(30, 58, 138,"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgba(30, 58, 138,"] {
+  background-color: #ffffff !important;
+}
+
+/* Swatch: Purple (#9333ea / rgb(147, 51, 234) -> light #ffffff text) */
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(147, 51, 234)"]),
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(147, 51, 234,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(147, 51, 234)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(147, 51, 234,"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgb(147, 51, 234)"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgba(147, 51, 234,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgb(147, 51, 234)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgba(147, 51, 234,"]) {
+  background-color: #9333ea !important;
+  color: #ffffff !important;
+  opacity: 1 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgb(147, 51, 234)"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgb(147, 51, 234)"] {
+  border: 2px solid #ffffff !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgba(147, 51, 234,"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgba(147, 51, 234,"] {
+  background-color: #ffffff !important;
+}
+
+/* Swatch: Magenta (#db2777 / rgb(219, 39, 119) -> light #ffffff text) */
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(219, 39, 119)"]),
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(219, 39, 119,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(219, 39, 119)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(219, 39, 119,"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgb(219, 39, 119)"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgba(219, 39, 119,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgb(219, 39, 119)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgba(219, 39, 119,"]) {
+  background-color: #db2777 !important;
+  color: #ffffff !important;
+  opacity: 1 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgb(219, 39, 119)"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgb(219, 39, 119)"] {
+  border: 2px solid #ffffff !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgba(219, 39, 119,"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgba(219, 39, 119,"] {
+  background-color: #ffffff !important;
+}
+
+/* Swatch: Brown (#92400e / rgb(146, 64, 14) -> light #ffffff text) */
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(146, 64, 14)"]),
+._btn-group .v-btn.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(146, 64, 14,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgb(146, 64, 14)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg[style*="background-color"]:has(._extruderColorState[style*="rgba(146, 64, 14,"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgb(146, 64, 14)"]),
+._btn-group .v-btn.primary:has(._extruderColorState[style*="rgba(146, 64, 14,"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgb(146, 64, 14)"]),
+._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg.primary:has(._extruderColorState[style*="rgba(146, 64, 14,"]) {
+  background-color: #92400e !important;
+  color: #ffffff !important;
+  opacity: 1 !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgb(146, 64, 14)"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgb(146, 64, 14)"] {
+  border: 2px solid #ffffff !important;
+}
+._btn-group .v-btn[style*="background-color"] ._extruderColorState[style*="rgba(146, 64, 14,"],
+._btn-group .v-btn.primary ._extruderColorState[style*="rgba(146, 64, 14,"] {
+  background-color: #ffffff !important;
+}

@@ -74,7 +74,9 @@ PRINTER_CFG="${CONFIG_DIR}/printer.cfg"
 MOONRAKER_CONF="${CONFIG_DIR}/moonraker.conf"
 RATOS_VARS_CFG="${CONFIG_DIR}/ratos-variables.cfg"
 CROWSNEST_CONF="${CONFIG_DIR}/crowsnest.conf"
+THEME_CUSTOM_CSS="${CONFIG_DIR}/.theme/custom.css"
 REF_RATOS_VARS_CFG="${REPO_DIR}/reference/ratos-variables.cfg"
+REF_CUSTOM_CSS="${REPO_DIR}/reference/custom.css"
 SEED_CROWSNEST_CONF="${REPO_DIR}/reference/crowsnest.conf"
 if [ ! -f "${SEED_CROWSNEST_CONF}" ]; then
     SEED_CROWSNEST_CONF="${REPO_DIR}/printer_custom/crowsnest.conf"
@@ -104,7 +106,7 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
-MERGE_RESULT="$(python3 - "${PRINTER_CFG}" "${MOONRAKER_CONF}" "${RATOS_VARS_CFG}" "${REF_RATOS_VARS_CFG}" "${CROWSNEST_CONF}" "${SEED_CROWSNEST_CONF}" "${TIMESTAMP}" "${DRY_RUN}" <<'PYEOF'
+MERGE_RESULT="$(python3 - "${PRINTER_CFG}" "${MOONRAKER_CONF}" "${RATOS_VARS_CFG}" "${REF_RATOS_VARS_CFG}" "${CROWSNEST_CONF}" "${SEED_CROWSNEST_CONF}" "${TIMESTAMP}" "${DRY_RUN}" "${THEME_CUSTOM_CSS}" "${REF_CUSTOM_CSS}" <<'PYEOF'
 import ast
 import configparser
 import glob
@@ -114,6 +116,8 @@ import shutil
 import sys
 
 printer_path, moonraker_path, vars_path, ref_vars_path, crowsnest_path, seed_crowsnest_path, ts, dry_run_str = sys.argv[1:9]
+theme_css_dest = sys.argv[9] if len(sys.argv) > 9 else ""
+ref_theme_css = sys.argv[10] if len(sys.argv) > 10 else ""
 dry_run = dry_run_str == "1"
 
 
@@ -464,6 +468,33 @@ if c_modified and not dry_run:
 
 print("CROWSNEST_MODIFIED=" + ("1" if c_modified else "0"))
 print("CROWSNEST_SUMMARY=" + ("; ".join(c_changes) if c_changes else f"already configured (device={cur_dev})"))
+
+# --- 5. Deploy Mainsail .theme/custom.css (pure LF, local host file) ---
+t_modified = False
+t_summary = "reference/custom.css not supplied"
+if theme_css_dest and ref_theme_css and os.path.isfile(ref_theme_css):
+    src_bytes = open(ref_theme_css, "rb").read().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    t_was_link = os.path.islink(theme_css_dest)
+    t_exists = os.path.exists(theme_css_dest)
+    cur_bytes = open(theme_css_dest, "rb").read() if (t_exists and not t_was_link) else None
+    if t_was_link or (not t_exists) or (cur_bytes != src_bytes):
+        t_modified = True
+        t_summary = f"installed pure-LF .theme/custom.css ({len(src_bytes)} bytes)"
+        if not dry_run:
+            os.makedirs(os.path.dirname(theme_css_dest), exist_ok=True)
+            if t_exists and not t_was_link:
+                shutil.copy2(theme_css_dest, f"{theme_css_dest}.bak.{ts}")
+            if t_was_link:
+                os.unlink(theme_css_dest)
+            tmp_t = f"{theme_css_dest}.boot_tmp"
+            with open(tmp_t, "wb") as tf:
+                tf.write(src_bytes)
+            os.replace(tmp_t, theme_css_dest)
+    else:
+        t_summary = f"already up to date ({len(src_bytes)} bytes)"
+
+print("THEME_CSS_MODIFIED=" + ("1" if t_modified else "0"))
+print("THEME_CSS_SUMMARY=" + t_summary)
 PYEOF
 )"
 
@@ -475,9 +506,11 @@ VARS_MODIFIED="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^VARS_MODIFIED=//p'
 VARS_SUMMARY="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^VARS_SUMMARY=//p')"
 CROWSNEST_MODIFIED="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^CROWSNEST_MODIFIED=//p')"
 CROWSNEST_SUMMARY="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^CROWSNEST_SUMMARY=//p')"
+THEME_CSS_MODIFIED="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^THEME_CSS_MODIFIED=//p')"
+THEME_CSS_SUMMARY="$(printf '%s\n' "${MERGE_RESULT}" | sed -n 's/^THEME_CSS_SUMMARY=//p')"
 
 dbg 3 "printer.cfg modified=${PRINTER_MODIFIED} (${PRINTER_SUMMARY})"
-dbg 4 "moonraker.conf modified=${MOONRAKER_MODIFIED} (${MOONRAKER_SUMMARY}); ratos-variables.cfg modified=${VARS_MODIFIED} (${VARS_SUMMARY}); crowsnest.conf modified=${CROWSNEST_MODIFIED} (${CROWSNEST_SUMMARY})"
+dbg 4 "moonraker.conf modified=${MOONRAKER_MODIFIED} (${MOONRAKER_SUMMARY}); ratos-variables.cfg modified=${VARS_MODIFIED} (${VARS_SUMMARY}); crowsnest.conf modified=${CROWSNEST_MODIFIED} (${CROWSNEST_SUMMARY}); .theme/custom.css modified=${THEME_CSS_MODIFIED} (${THEME_CSS_SUMMARY})"
 
 echo "=== RatOS 2.1.3 Host Config Bootstrap ==="
 if [ "${DRY_RUN}" -eq 1 ]; then
@@ -485,6 +518,7 @@ if [ "${DRY_RUN}" -eq 1 ]; then
     echo "  [DRY-RUN] moonraker.conf     : ${MOONRAKER_SUMMARY}"
     echo "  [DRY-RUN] ratos-variables.cfg: ${VARS_SUMMARY}"
     echo "  [DRY-RUN] crowsnest.conf     : ${CROWSNEST_SUMMARY}"
+    echo "  [DRY-RUN] .theme/custom.css  : ${THEME_CSS_SUMMARY}"
     exit 0
 fi
 
@@ -512,6 +546,12 @@ if [ "${CROWSNEST_MODIFIED}" = "1" ]; then
     echo "  [UPDATED] ${CROWSNEST_CONF} -> ${CROWSNEST_SUMMARY}"
 else
     echo "  [OK]      ${CROWSNEST_CONF} (${CROWSNEST_SUMMARY})"
+fi
+
+if [ "${THEME_CSS_MODIFIED}" = "1" ]; then
+    echo "  [UPDATED] ${THEME_CUSTOM_CSS} -> ${THEME_CSS_SUMMARY}"
+else
+    echo "  [OK]      ${THEME_CUSTOM_CSS} (${THEME_CSS_SUMMARY})"
 fi
 
 # Ensure Klipper Python extras (rome.py, pid_profiles.py, save_guard.py) are symlinked when ~/klipper/klippy/extras exists
