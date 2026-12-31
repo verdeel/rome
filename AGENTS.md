@@ -41,7 +41,7 @@ Kept as regular local (non-symlinked) files or Moonraker DB state on the Pi and 
 
 ## 5. Python Diagnostic Output (`klipper_extra/*.py`)
 - Wrap non-error diagnostic console/log messages in easy-to-disable boolean flags (for example `if DEBUG_LOAD:` in `rome.py`, `if self.debug_enabled:` / `DEBUG_pid_profiles` in `pid_profiles.py`, or `if self.debug_enabled:` / `DEBUG_save_guard` in `save_guard.py`) using sequential numbered prefixes (such as `[ROME-DBG-01] ...`, `[PID-DBG-01] ...`, or `[SAVE-DBG-01] ...`) via `self.gcode.respond_info(...)` so execution order and payloads can be verified and toggled off cleanly.
-- Provide or maintain an inspectable G-code status/debug helper command (`ROME_STATUS`, `ROME_UI_STATUS`, `ROME_UI_DEBUG`, `ROME_PREFLIGHT_STATUS`, `ROME_PREFLIGHT_DEBUG`, `PID_PROFILE_STATUS`, `PID_PROFILE_DEBUG`, `SAVE_GUARD_STATUS`, `SAVE_GUARD_DEBUG`, `COOLING_WATCHDOG_STATUS`, `COOLING_WATCHDOG_DEBUG`, `DRYER_STATUS`, `DRYER_DEBUG`, `SYSTEM_STATUS`) so current internal state variables can be queried from the Mainsail console on demand.
+- Provide or maintain an inspectable G-code status/debug helper command (`ROME_STATUS`, `ROME_UI_STATUS`, `ROME_UI_DEBUG`, `ROME_PREFLIGHT_STATUS`, `ROME_PREFLIGHT_DEBUG`, `PID_PROFILE_STATUS`, `PID_PROFILE_DEBUG`, `SAVE_GUARD_STATUS`, `SAVE_GUARD_DEBUG`, `COOLDOWN_STATUS`, `COOLDOWN_DEBUG`, `COOLING_WATCHDOG_STATUS`, `COOLING_WATCHDOG_DEBUG`, `DRYER_STATUS`, `DRYER_DEBUG`, `SYSTEM_STATUS`) so current internal state variables can be queried from the Mainsail console on demand.
 - Leave error and fault messages unwrapped so failures remain visible.
 
 ## 6. SuperSlicer 2.7 4-Feeder `START_PRINT` Contract (RatOS 2.1.3)
