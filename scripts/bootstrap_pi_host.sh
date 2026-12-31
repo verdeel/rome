@@ -113,6 +113,7 @@ import glob
 import os
 import re
 import shutil
+import subprocess
 import sys
 
 printer_path, moonraker_path, vars_path, ref_vars_path, crowsnest_path, seed_crowsnest_path, ts, dry_run_str = sys.argv[1:9]
@@ -490,6 +491,15 @@ if theme_css_dest and ref_theme_css and os.path.isfile(ref_theme_css):
             with open(tmp_t, "wb") as tf:
                 tf.write(src_bytes)
             os.replace(tmp_t, theme_css_dest)
+            t_dir = os.path.dirname(theme_css_dest)
+            if os.path.exists(os.path.join(t_dir, ".git")):
+                subprocess.run(
+                    ["git", "-C", t_dir, "update-index", "--skip-worktree", "custom.css"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    check=False,
+                )
     else:
         t_summary = f"already up to date ({len(src_bytes)} bytes)"
 

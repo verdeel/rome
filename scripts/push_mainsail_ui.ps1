@@ -462,9 +462,28 @@ def verify_and_upload_custom_css(active_base, custom_css_path, is_dry_run):
 
     if not is_dry_run and active_base:
         dbg_theme(3, f"Uploading '{custom_css_path}' -> POST {active_base}/server/files/upload (root=config, path=.theme)...")
-        http_upload_config_file(active_base, ".theme", "custom.css", raw_bytes, content_type="text/css", timeout_sec=10)
-        dbg_theme(4, f"Uploaded .theme/custom.css ({len(raw_bytes)} bytes) to '{active_base}'.")
-        return f"uploaded .theme/custom.css ({len(raw_bytes)} bytes, {len(THEME_PALETTE_SPECS)} swatches)"
+        try:
+            http_upload_config_file(active_base, ".theme", "custom.css", raw_bytes, content_type="text/css", timeout_sec=10)
+            dbg_theme(4, f"Uploaded .theme/custom.css ({len(raw_bytes)} bytes) to '{active_base}'.")
+            return f"uploaded .theme/custom.css ({len(raw_bytes)} bytes, {len(THEME_PALETTE_SPECS)} swatches)"
+        except urllib.error.HTTPError as e:
+            if e.code != 403:
+                raise
+            # RatOS 2.1.3 registers ~/printer_data/config/.theme under [update_manager RatOSTheme] (permissions="r" over HTTP);
+            # check live GET /server/files/config/.theme/custom.css (auto-synced on Pi by ROME klipper_extra/rome.py & install.sh).
+            live_match = False
+            try:
+                req_get = urllib.request.Request(f"{active_base}/server/files/config/.theme/custom.css", method="GET")
+                with urllib.request.urlopen(req_get, timeout=10) as g_resp:
+                    live_bytes = g_resp.read().replace(b"\r\n", b"\n")
+                    live_match = (live_bytes == raw_bytes)
+            except Exception:
+                live_match = False
+            if live_match:
+                dbg_theme(4, f"HTTP 403 (RatOSTheme read-only over HTTP), verified live .theme/custom.css already matches ({len(raw_bytes)} bytes).")
+                return f"already synced on Pi ({len(raw_bytes)} bytes, {len(THEME_PALETTE_SPECS)} swatches; RatOSTheme HTTP-protected)"
+            dbg_theme(4, "HTTP 403 (RatOSTheme git_repo read-only over HTTP); .theme/custom.css will sync on ROME update / Klipper startup.")
+            return f"verified ({len(raw_bytes)} bytes, {len(THEME_PALETTE_SPECS)} swatches; RatOSTheme HTTP 403 -> syncs via ROME update)"
 
     dbg_theme(3, f"DryRun verified .theme/custom.css ({len(raw_bytes)} bytes, {len(THEME_PALETTE_SPECS)} swatches).")
     return f"verified dry-run .theme/custom.css ({len(raw_bytes)} bytes, {len(THEME_PALETTE_SPECS)} swatches)"

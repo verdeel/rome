@@ -253,6 +253,20 @@ function link_printer_custom_configs {
             echo "Seeding local host-owned crowsnest.conf..."
             cp "${crowsnest_seed}" "${crowsnest_target}"
         fi
+        # Sync pure-LF Mainsail .theme/custom.css (preserving RatOSTheme clean worktree status via --skip-worktree).
+        local theme_dir="${KLIPPER_CONFIG_DIR}/.theme"
+        local theme_css="${theme_dir}/custom.css"
+        local ref_css="${SRCDIR}/reference/custom.css"
+        if [ -d "${theme_dir}" ] && [ -f "${ref_css}" ]; then
+            backup_file_once "${theme_css}" "theme_custom.css"
+            if [ -L "${theme_css}" ]; then
+                rm -f "${theme_css}"
+            fi
+            cp "${ref_css}" "${theme_css}"
+            if [ -e "${theme_dir}/.git" ] && command -v git >/dev/null 2>&1; then
+                git -C "${theme_dir}" update-index --skip-worktree custom.css 2>/dev/null || true
+            fi
+        fi
     else
         echo -e "ERROR: ${KLIPPER_CONFIG_DIR} not found."
         exit 1

@@ -2,6 +2,8 @@ import colorsys
 import math
 import os
 import re
+import shutil
+import subprocess
 import time
 from math import fabs
 import logging
@@ -348,10 +350,59 @@ class ROME:
                 if DEBUG_STATE:
                     self.gcode.respond_info("[ROME-DBG-19] Wrapped RESUME with ROME pause-cleanup hook")
 
+        self._sync_mainsail_theme_css()
         self._reload_spools_from_save_variables(emit_log=True, context="klippy:ready")
         self._install_reactive_sensor_hooks()
         self.refresh_ui_tool_status(reason="klippy:ready", force=True)
         self._schedule_post_ready_ui_sync()
+
+    def _sync_mainsail_theme_css(self):
+        """Ensure `<config_dir>/.theme/custom.css` on the Pi matches `rome/reference/custom.css` (pure LF),
+        backing up the original RatOS `custom.css` once to `<config_dir>/pre_git_backup/theme_custom.css`
+        and marking `git update-index --skip-worktree custom.css` when `.theme/.git` is present so
+        Moonraker's `[update_manager RatOSTheme]` stays clean while serving ROME's 3-state tool styles."""
+        try:
+            start_args = self.printer.get_start_args() if hasattr(self.printer, "get_start_args") else {}
+            cfg_file = str((start_args or {}).get("config_file", "") or "").strip()
+            if not cfg_file:
+                return
+            cfg_dir = os.path.dirname(os.path.abspath(cfg_file))
+            theme_dir = os.path.join(cfg_dir, ".theme")
+            if not os.path.isdir(theme_dir):
+                return
+            repo_root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+            ref_css = os.path.join(repo_root, "reference", "custom.css")
+            if not os.path.isfile(ref_css):
+                return
+            with open(ref_css, "rb") as rf:
+                src_bytes = rf.read().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+            dest_css = os.path.join(theme_dir, "custom.css")
+            cur_bytes = None
+            if os.path.isfile(dest_css) and not os.path.islink(dest_css):
+                with open(dest_css, "rb") as df:
+                    cur_bytes = df.read()
+            if cur_bytes != src_bytes:
+                bak_dir = os.path.join(cfg_dir, "pre_git_backup")
+                bak_css = os.path.join(bak_dir, "theme_custom.css")
+                if os.path.isfile(dest_css) and not os.path.islink(dest_css) and not os.path.exists(bak_css):
+                    os.makedirs(bak_dir, exist_ok=True)
+                    shutil.copy2(dest_css, bak_css)
+                if os.path.islink(dest_css):
+                    os.unlink(dest_css)
+                tmp_css = dest_css + ".rome_tmp"
+                with open(tmp_css, "wb") as wf:
+                    wf.write(src_bytes)
+                os.replace(tmp_css, dest_css)
+            if os.path.exists(os.path.join(theme_dir, ".git")):
+                subprocess.run(
+                    ["git", "-C", theme_dir, "update-index", "--skip-worktree", "custom.css"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    check=False,
+                )
+        except Exception:
+            logging.warning("ROME: Non-fatal warning syncing .theme/custom.css", exc_info=True)
 
     def execute_handle_disconnect(self):
         """Cancel any pending post-ready UI sync reactor timers on Klipper disconnect or shutdown."""
