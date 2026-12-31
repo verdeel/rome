@@ -6,6 +6,7 @@
 
 import configparser
 import datetime
+import importlib
 import logging
 import math
 import os
@@ -1397,6 +1398,46 @@ class PIDProfiles:
                     logging.exception("PIDProfiles: Exception during CALIBRATE_PID_PROFILE teardown")
 
 
+def _ensure_sibling_extra_symlinks():
+    """Ensure sibling `rome/klipper_extra/*.py` modules (`rome.py`, `pid_profiles.py`, `save_guard.py`)
+    are symlinked into `~/klipper/klippy/extras/` when deployed via Moonraker `[update_manager rome]`
+    (`type: git_repo` runs `git pull` without executing `install.sh`).
+    Expected machine state: Klipper config load phase (`load_config`).
+    Side effects: Creates missing symlinks in `klippy/extras` and invalidates `importlib` finder caches."""
+    heaters_file = getattr(heaters, "__file__", None)
+    if not heaters_file:
+        return
+    klippy_extras_dir = os.path.dirname(os.path.abspath(heaters_file))
+    rome_extras_dir = os.path.dirname(os.path.realpath(__file__))
+    if not os.path.isdir(klippy_extras_dir) or not os.path.isdir(rome_extras_dir):
+        return
+    if os.path.abspath(klippy_extras_dir) == os.path.abspath(rome_extras_dir):
+        return
+
+    created_any = False
+    for extra_name in ("rome.py", "pid_profiles.py", "save_guard.py"):
+        src_path = os.path.join(rome_extras_dir, extra_name)
+        dst_path = os.path.join(klippy_extras_dir, extra_name)
+        if not os.path.isfile(src_path):
+            continue
+        if os.path.islink(dst_path) and not os.path.exists(dst_path):
+            try:
+                os.unlink(dst_path)
+            except OSError:
+                pass
+        if not os.path.exists(dst_path) and not os.path.islink(dst_path):
+            try:
+                os.symlink(src_path, dst_path)
+                created_any = True
+                logging.info("PIDProfiles: Created missing Klipper extra symlink %s -> %s", dst_path, src_path)
+            except OSError as err:
+                logging.warning("PIDProfiles: Unable to symlink %s -> %s: %s", dst_path, src_path, err)
+
+    if created_any:
+        importlib.invalidate_caches()
+
+
 def load_config(config):
     """Klipper `[pid_profiles]` entry point."""
+    _ensure_sibling_extra_symlinks()
     return PIDProfiles(config)
