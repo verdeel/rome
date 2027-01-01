@@ -271,16 +271,20 @@ def dbg_theme(step, msg):
 
 def dump_theme_palette_summary(css_text):
     """Return an inspectable multi-line summary of `.theme/custom.css` swatch coverage,
-    contrast pairings, hollow-ring mask, and Vuetify disabled-while-printing overrides."""
+    contrast pairings, hollow-ring mask, and Vuetify `.v-application` disabled-while-printing overrides."""
     dark_text_swatches = [n for (n, h, _, c, _, _) in THEME_PALETTE_SPECS if c == "dark" and f"#{h}" in css_text]
     light_text_swatches = [n for (n, h, _, c, _, _) in THEME_PALETTE_SPECS if c == "light" and f"#{h}" in css_text]
     bordered_dark = [n for (n, h, _, _, _, b) in THEME_PALETTE_SPECS if b and f"#{h}" in css_text]
     has_ring_mask = "radial-gradient(" in css_text and 'style*="rgba("' in css_text
-    has_disabled_override = ".theme--dark.v-btn.v-btn--disabled.v-btn--has-bg" in css_text
+    has_vapp_scope = ".v-application ._btn-group" in css_text
+    has_disabled_override = ".v-application ._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg" in css_text
+    has_border_active = '._extruderColorState[style*="border-color"]' in css_text
     has_orange_fallback = "rgb(34, 197, 94)" in css_text and "#f97316" in css_text
     lines = [
         f"  total_swatches={len(dark_text_swatches) + len(light_text_swatches)}/{len(THEME_PALETTE_SPECS)} "
-        f"| ring_mask={has_ring_mask} | disabled_print_override={has_disabled_override} | untagged_orange_fallback={has_orange_fallback}",
+        f"| v_app_specificity={has_vapp_scope} | ring_mask={has_ring_mask} "
+        f"| disabled_print_override={has_disabled_override} | border_active_fallback={has_border_active} "
+        f"| untagged_orange_fallback={has_orange_fallback}",
         f"  dark_text (#111827) [{len(dark_text_swatches)}]: {', '.join(dark_text_swatches)}",
         f"  light_text (#ffffff) [{len(light_text_swatches)}]: {', '.join(light_text_swatches)}",
         f"  dark_card_border (#52525b) [{len(bordered_dark)}]: {', '.join(bordered_dark)}",
@@ -440,10 +444,14 @@ def verify_and_upload_custom_css(active_base, custom_css_path, is_dry_run):
         fail("custom.css is missing preserved '.consoleScrollContainer' console font rule.")
     if "._btn-group" not in css_text or "._extruderColorState" not in css_text:
         fail("custom.css must be scoped to '._btn-group' and '._extruderColorState'.")
+    if ".v-application ._btn-group" not in css_text:
+        fail("custom.css must use '.v-application ._btn-group' specificity to override Vuetify disabled rules.")
     if 'style*="rgba("' not in css_text or "radial-gradient(" not in css_text:
         fail("custom.css is missing hollow-ring rgba(...) radial-gradient mask rule.")
-    if ".theme--dark.v-btn.v-btn--disabled.v-btn--has-bg" not in css_text:
-        fail("custom.css is missing Vuetify '.theme--dark.v-btn.v-btn--disabled.v-btn--has-bg' printing override.")
+    if ".v-application ._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg" not in css_text:
+        fail("custom.css is missing Vuetify '.v-application ._btn-group .theme--dark.v-btn.v-btn--disabled.v-btn--has-bg' printing override.")
+    if ".v-btn__content" not in css_text or '._extruderColorState[style*="border-color"]' not in css_text:
+        fail("custom.css is missing '.v-btn__content' contrast inheritance or dot border-color active selector.")
     if "rgb(34, 197, 94)" not in css_text or "#f97316" not in css_text:
         fail("custom.css is missing default orange active-button fallback for untagged #22c55e.")
 

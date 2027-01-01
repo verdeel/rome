@@ -1,9 +1,12 @@
 import colorsys
+import importlib
+import json
 import math
 import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from math import fabs
 import logging
@@ -121,6 +124,34 @@ MAX_MANUAL_LOAD_STEPS = 60        # 60 x 1 mm @ F60  (60 s / 60 mm max manual fe
 MAX_MANUAL_UNLOAD_STEPS = 120     # 120 x 1 mm @ F60 (120 mm after initial 75 mm retract)
 MAX_Y_SENSOR_CLEAR_STEPS = 120    # 120 x 1 mm @ F60 (120 mm after initial 55 mm retract)
 
+# Deterministic in-memory cache & isolated fork+exec worker for RatOS beacon_adaptive_heat_soak
+# ThresholdPredictor (eliminates os.fork() + unclosed child_conn pipe recv() reactor deadlock).
+_ADAPTIVE_SOAK_THRESHOLD_CACHE = {}
+_ADAPTIVE_SOAK_SUBPROCESS_TIMEOUT_S = 45.0
+_ADAPTIVE_SOAK_GAM_WORKER = """
+import json, sys, numpy as np, pygam
+csv_path, z_val, p_val = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
+data = np.genfromtxt(csv_path, delimiter=',', names=True)
+Xp, Xz, y = data['period'], data['max_z_change'], data['threshold']
+X = np.column_stack([Xp, Xz, Xz / Xp, 1.0 / Xp])
+gam = pygam.LinearGAM(
+    pygam.s(0, n_splines=20)
+    + pygam.s(1, n_splines=20)
+    + pygam.te(0, 1, n_splines=[10, 10])
+    + pygam.s(2, n_splines=20)
+    + pygam.s(3, n_splines=20),
+    tol=1e-6,
+    lam=0.6,
+    spline_order=3,
+    fit_intercept=True,
+)
+gam.fit(X, y)
+pred = gam.predict(np.array([[p_val, z_val, z_val / p_val, 1.0 / p_val]]))
+if pred.size == 0:
+    raise LookupError('Prediction failed, no data available in the model.')
+sys.stdout.write(json.dumps({'ok': True, 'threshold': max(float(pred[0]), 12.5)}))
+"""
+
 
 class ROME:
     """Klipper [rome] extra managing 4-feeder multi-extruder synchronization,
@@ -153,6 +184,8 @@ class ROME:
         self.DEBUG_PREFLIGHT = DEBUG_PREFLIGHT
         self.auto_prompt_on_insert = 1
         self.auto_adopt_untagged = 1
+        self.sync_all_slicer_colors = 1
+        self._synced_slicer_colors_this_start = False
         self.spools = {}
         self._preflight_paused = False
         self._preflight_required_feeders = []
@@ -207,6 +240,7 @@ class ROME:
         self.use_ooze_ex = self.config.getfloat('use_ooze_ex', 1)
         self.auto_prompt_on_insert = 1 if self.config.getint('auto_prompt_on_insert', 1) != 0 else 0
         self.auto_adopt_untagged = 1 if self.config.getint('auto_adopt_untagged', 1) != 0 else 0
+        self.sync_all_slicer_colors = 1 if self.config.getint('sync_all_slicer_colors', 1) != 0 else 0
         self.debug_ui = self.config.getboolean('debug_ui', DEBUG_UI)
         self.DEBUG_SPOOL = self.config.getboolean('debug_spool', DEBUG_SPOOL)
         self.DEBUG_PREFLIGHT = self.config.getboolean('debug_preflight', DEBUG_PREFLIGHT)
@@ -283,6 +317,8 @@ class ROME:
                 except (TypeError, ValueError):
                     self.last_loaded_temp = 0.0
             self._load_spools_from_save_variables(all_sv)
+
+        self._install_adaptive_heat_soak_fork_guard()
 
         if self.rome_setup == 1:
             for manual_stepper in self.printer.lookup_objects('manual_stepper'):
@@ -404,9 +440,125 @@ class ROME:
         except Exception:
             logging.warning("ROME: Non-fatal warning syncing .theme/custom.css", exc_info=True)
 
+    def _install_adaptive_heat_soak_fork_guard(self):
+        """Patch RatOS `beacon_adaptive_heat_soak.ThresholdPredictor.predict_threshold` in memory so it uses
+        an isolated `subprocess.Popen([sys.executable, ...])` (`fork+exec` with single-threaded BLAS,
+        auto-closed pipe FDs, `printer.is_shutdown()` check, and 45 s timeout) + deterministic `(csv_mtime, z, p)`
+        cache instead of raw `multiprocessing.Process` (`os.fork()` in multi-threaded Klippy with unclosed
+        `child_conn` + unbounded `parent_conn.recv()`), preventing main-reactor deadlocks without dirtying RatOS git."""
+        ahs_mod = None
+        for mod_name, mod_obj in list(sys.modules.items()):
+            if mod_obj is not None and (
+                mod_name == "beacon_adaptive_heat_soak" or mod_name.endswith(".beacon_adaptive_heat_soak")
+            ):
+                ahs_mod = mod_obj
+                break
+        if ahs_mod is None and self.config.has_section("beacon_adaptive_heat_soak") and __package__:
+            try:
+                ahs_mod = importlib.import_module(".beacon_adaptive_heat_soak", __package__)
+            except Exception:
+                ahs_mod = None
+        if ahs_mod is None:
+            return
+
+        tp_cls = getattr(ahs_mod, "ThresholdPredictor", None)
+        if tp_cls is None or getattr(getattr(tp_cls, "predict_threshold", None), "_rome_fork_guarded", False):
+            return
+
+        mod_file = getattr(ahs_mod, "__file__", "") or ""
+        csv_path = os.path.join(os.path.dirname(os.path.realpath(mod_file)), "beacon_adaptive_heat_soak_model_training.csv")
+
+        def _safe_predict_threshold(tp_self, maximum_z_change_microns, period_seconds):
+            z_f = float(maximum_z_change_microns)
+            p_f = float(period_seconds)
+            if not os.path.isfile(csv_path):
+                raise tp_self.printer.command_error(
+                    "Error predicting adaptive heat soak threshold: training CSV missing at '%s'" % (csv_path,)
+                )
+            try:
+                csv_mtime = round(float(os.path.getmtime(csv_path)), 3)
+            except OSError:
+                csv_mtime = 0.0
+
+            cache_key = (csv_mtime, round(z_f, 4), round(p_f, 4))
+            cached = _ADAPTIVE_SOAK_THRESHOLD_CACHE.get(cache_key)
+            if cached is not None:
+                return float(cached)
+
+            child_env = dict(os.environ)
+            child_env["OPENBLAS_NUM_THREADS"] = "1"
+            child_env["OMP_NUM_THREADS"] = "1"
+            child_env["MKL_NUM_THREADS"] = "1"
+            child_env["NUMEXPR_NUM_THREADS"] = "1"
+
+            last_err = ""
+            for attempt in (1, 2):
+                proc = subprocess.Popen(
+                    [sys.executable, "-B", "-c", _ADAPTIVE_SOAK_GAM_WORKER, csv_path, repr(z_f), repr(p_f)],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env=child_env,
+                )
+                reactor = tp_self.reactor
+                wall_start = time.monotonic()
+                eventtime = reactor.monotonic()
+                try:
+                    while proc.poll() is None:
+                        if tp_self.printer.is_shutdown():
+                            proc.kill()
+                            proc.wait(timeout=2.0)
+                            raise tp_self.printer.command_error(
+                                "Adaptive heat soak threshold prediction aborted: printer is shutting down."
+                            )
+                        if (time.monotonic() - wall_start) > _ADAPTIVE_SOAK_SUBPROCESS_TIMEOUT_S:
+                            proc.kill()
+                            proc.wait(timeout=2.0)
+                            raise tp_self.printer.command_error(
+                                "Adaptive heat soak threshold prediction timed out after %.0fs."
+                                % (_ADAPTIVE_SOAK_SUBPROCESS_TIMEOUT_S,)
+                            )
+                        eventtime = reactor.pause(eventtime + 0.1)
+
+                    out_b, err_b = proc.communicate(timeout=2.0)
+                finally:
+                    if proc.poll() is None:
+                        try:
+                            proc.kill()
+                            proc.wait(timeout=1.0)
+                        except Exception:
+                            pass
+
+                out_txt = (out_b or b"").decode("utf-8", errors="replace").strip()
+                err_txt = (err_b or b"").decode("utf-8", errors="replace").strip()
+                if proc.returncode == 0 and out_txt:
+                    try:
+                        payload = json.loads(out_txt.splitlines()[-1])
+                        if isinstance(payload, dict) and payload.get("ok") and "threshold" in payload:
+                            val = float(payload["threshold"])
+                            _ADAPTIVE_SOAK_THRESHOLD_CACHE[cache_key] = val
+                            return val
+                    except Exception as parse_exc:
+                        last_err = "JSON parse error (%s): stdout=%r stderr=%r" % (parse_exc, out_txt, err_txt)
+                else:
+                    last_err = "rc=%s stderr=%s" % (proc.returncode, err_txt or out_txt or "empty pipe")
+                    logging.warning(
+                        "ROME: Adaptive heat soak threshold worker attempt %d/2 failed (%s)", attempt, last_err
+                    )
+
+            raise tp_self.printer.command_error(
+                "Error predicting adaptive heat soak threshold: %s" % (last_err,)
+            )
+
+        _safe_predict_threshold._rome_fork_guarded = True
+        tp_cls.predict_threshold = _safe_predict_threshold
+        if DEBUG_STATE:
+            logging.info("[ROME-DBG-42] Installed fork+exec deadlock guard on ThresholdPredictor.predict_threshold")
+
     def execute_handle_disconnect(self):
-        """Cancel any pending post-ready UI sync reactor timers on Klipper disconnect or shutdown."""
+        """Cancel any pending post-ready UI sync and pause heater-timeout reactor timers on disconnect or shutdown."""
         self._cancel_post_ready_ui_sync_timers()
+        self.disable_heater_timeout()
 
     def _cancel_post_ready_ui_sync_timers(self):
         """Unregister all active post-ready UI sync reactor timers cleanly."""
@@ -552,6 +704,8 @@ class ROME:
                 rm = max(0.0, rm - 32.0)
             elif swatch_hex == "9333ea" and s1 >= 0.60 and 265.0 <= deg1 <= 308.0:
                 rm = max(0.0, rm - 25.0)
+            elif swatch_hex == "9ca3af" and s1 <= 0.10 and 115 <= max(r1, g1, b1) <= 195:
+                rm = max(0.0, rm - 12.0)
         return rm
 
     def snap_color_to_palette(self, raw_color, emit_log=False):
@@ -946,7 +1100,7 @@ class ROME:
         )
 
     def cmd_ROME_SPOOL_DEBUG(self, param):
-        """G-code `ROME_SPOOL_DEBUG [ENABLE=0|1]`: toggle or query `[ROME-SPOOL-DBG-01..12]` diagnostic logging."""
+        """G-code `ROME_SPOOL_DEBUG [ENABLE=0|1]`: toggle or query `[ROME-SPOOL-DBG-01..14]` diagnostic logging."""
         raw = param.get("ENABLE", None)
         if raw is not None:
             enabled = str(raw).strip().lower() not in ("0", "false", "no", "off")
@@ -965,10 +1119,11 @@ class ROME:
         lane_map = {m_name: (act, col) for (m_name, act, col) in lanes}
         lines = [
             "=== ROME_SPOOL_STATUS ===",
-            "certainty=%s | palette_swatches=%d | auto_prompt_on_insert=%d | auto_adopt_untagged=%d | bypass_armed=%s"
+            "certainty=%s | palette_swatches=%d | sync_all_slicer_colors=%d | auto_prompt_on_insert=%d | auto_adopt_untagged=%d | bypass_armed=%s"
             % (
                 certainty,
                 len(SPOOL_COLOR_PALETTE),
+                self.sync_all_slicer_colors,
                 self.auto_prompt_on_insert,
                 self.auto_adopt_untagged,
                 self._preflight_bypass_filename,
@@ -1357,10 +1512,11 @@ class ROME:
                 def _make_wrapper(orig, label):
                     def _wrapped(*args, **kwargs):
                         res = orig(*args, **kwargs)
-                        try:
-                            self.refresh_ui_tool_status(reason="sensor:" + label)
-                        except Exception:
-                            logging.exception("ROME: Sensor UI refresh hook error on %s", label)
+                        if not self.printer.is_shutdown():
+                            try:
+                                self.refresh_ui_tool_status(reason="sensor:" + label)
+                            except Exception:
+                                logging.exception("ROME: Sensor UI refresh hook error on %s", label)
                         return res
                     _wrapped._rome_ui_hooked = True
                     return _wrapped
@@ -1887,9 +2043,19 @@ class ROME:
                 pass
         return ""
 
-    def _recover_tool_colors_from_active_sd_file(self):
-        """Recover `TOOL_COLORS=...` verbatim from the `START_PRINT` line in the active `virtual_sdcard`
-        G-code file header when Klipper's `extended_r` (`[^#*;]*?`) stripped `#RRGGBB` tokens at `#`."""
+    @staticmethod
+    def _split_slicer_vector(raw_val):
+        """Split a SuperSlicer / PrusaSlicer / OrcaSlicer multi-extruder list string into positional tokens.
+        Handles semicolon-delimited footer values (`#1C02FF;#7C7C7C;#535353;#D3D2AD`, `;;;`, `ASA;ASA;ASA;ASA`)
+        and comma-delimited `START_PRINT` parameters while preserving empty positional slots."""
+        s = str(raw_val or "").strip().strip('"').strip("'")
+        if not s:
+            return []
+        delim = ";" if ";" in s else ","
+        return [tok.strip().strip('"').strip("'") for tok in s.split(delim)]
+
+    def _resolve_active_sd_gcode_path(self):
+        """Return absolute filesystem path to `virtual_sdcard`'s currently active `.gcode` file, or `""`."""
         v_sd = self.printer.lookup_object("virtual_sdcard", None)
         if v_sd is None:
             return ""
@@ -1900,24 +2066,126 @@ class ROME:
             except Exception:
                 fpath = None
         if not fpath:
+            cur_f = getattr(v_sd, "current_file", None)
+            if cur_f is not None and getattr(cur_f, "name", None):
+                fpath = cur_f.name
+        if not fpath:
             sd_dir = getattr(v_sd, "sdcard_dirname", None)
             fname = self._get_current_print_filename()
             if sd_dir and fname:
                 fpath = os.path.join(str(sd_dir), fname)
         if not fpath or not os.path.isfile(str(fpath)):
             return ""
-        try:
-            with open(str(fpath), "r", encoding="utf-8", errors="ignore") as gf:
-                head = gf.read(16384)
-            for raw_ln in head.splitlines():
-                ln = raw_ln.strip()
-                if ln.upper().startswith("START_PRINT ") and "TOOL_COLORS=" in ln.upper():
-                    m_tc = re.search(r"(?i)\bTOOL_COLORS=([^\s;]+)", ln)
-                    if m_tc:
-                        return m_tc.group(1).strip().strip('"').strip("'")
-        except Exception:
-            pass
+        return str(fpath)
+
+    @staticmethod
+    def _extract_start_print_kv(line_str, key_name):
+        """Extract `KEY="val"` / `KEY='val'` / `KEY=val` from a `START_PRINT` header line (before `#`-comment stripping)."""
+        pattern = r"""(?i)(?:^|\s)%s=(?:"([^"]*)"|'([^']*)'|([^\s;]+))""" % (re.escape(key_name),)
+        m = re.search(pattern, line_str)
+        if not m:
+            return ""
+        for grp in m.groups():
+            if grp is not None:
+                return grp.strip()
         return ""
+
+    def _recover_slicer_metadata_from_active_sd_file(self):
+        """Recover multi-lane slicer colors, filament types, and nozzle temperatures from the active
+        `virtual_sdcard` `.gcode` file:
+          1. Header scan (first 64 KB — past 400x300 base64 thumbnails at ~18 KB) for `START_PRINT`
+             parameters (`EXTRUDER_COLORS`, `TOOL_COLORS`, `FILAMENT_TYPE`, `EXTRUDER_TEMP`, `EXTRUDER_OTHER_LAYER_TEMP`).
+          2. Footer scan (last 64 KB — covering SuperSlicer's trailing `; key = value` config block)
+             for `; extruder_colour = ...`, `; filament_colour = ...`, `; filament_type = ...`,
+             `; first_layer_temperature = ...`, and `; temperature = ...` so existing `.gcode` files sliced
+             without `TOOL_COLORS=` on `START_PRINT` also populate all 4 `T0..T3` colors automatically."""
+        meta = {
+            "path": "",
+            "header_extruder_colors": "",
+            "header_tool_colors": "",
+            "header_filament_type": "",
+            "header_extruder_temp": "",
+            "header_other_temp": "",
+            "footer_extruder_colour": "",
+            "footer_filament_colour": "",
+            "footer_filament_type": "",
+            "footer_first_temp": "",
+            "footer_temp": "",
+        }
+        fpath = self._resolve_active_sd_gcode_path()
+        if not fpath:
+            return meta
+        meta["path"] = fpath
+        try:
+            fsize = os.path.getsize(fpath)
+            with open(fpath, "rb") as bf:
+                head_txt = bf.read(65536).decode("utf-8", errors="ignore")
+                for raw_ln in head_txt.splitlines():
+                    ln = raw_ln.strip()
+                    if ln.upper().startswith("START_PRINT "):
+                        meta["header_extruder_colors"] = self._extract_start_print_kv(ln, "EXTRUDER_COLORS")
+                        meta["header_tool_colors"] = self._extract_start_print_kv(ln, "TOOL_COLORS")
+                        meta["header_filament_type"] = self._extract_start_print_kv(ln, "FILAMENT_TYPE")
+                        meta["header_extruder_temp"] = self._extract_start_print_kv(ln, "EXTRUDER_TEMP")
+                        meta["header_other_temp"] = self._extract_start_print_kv(ln, "EXTRUDER_OTHER_LAYER_TEMP")
+                        break
+
+                tail_offset = max(0, fsize - 65536)
+                bf.seek(tail_offset)
+                tail_txt = bf.read(65536).decode("utf-8", errors="ignore")
+                footer_map = {
+                    "extruder_colour": "footer_extruder_colour",
+                    "extruder_color": "footer_extruder_colour",
+                    "filament_colour": "footer_filament_colour",
+                    "filament_color": "footer_filament_colour",
+                    "filament_type": "footer_filament_type",
+                    "first_layer_temperature": "footer_first_temp",
+                    "temperature": "footer_temp",
+                }
+                for raw_ln in tail_txt.splitlines():
+                    s = raw_ln.strip()
+                    if not s.startswith(";") or "=" not in s:
+                        continue
+                    k_part, v_part = s[1:].split("=", 1)
+                    k_norm = k_part.strip().lower()
+                    dest_key = footer_map.get(k_norm)
+                    if dest_key is not None:
+                        meta[dest_key] = v_part.strip()
+        except Exception:
+            logging.warning("ROME: Non-fatal warning reading slicer metadata from '%s'", fpath, exc_info=True)
+
+        if any(
+            meta[k]
+            for k in (
+                "header_extruder_colors",
+                "header_tool_colors",
+                "footer_extruder_colour",
+                "footer_filament_colour",
+            )
+        ):
+            self._dbg_spool(
+                13,
+                "Recovered SD gcode metadata from '%s': hdr_tc='%s' hdr_ec='%s' ftr_ec='%s' ftr_fc='%s' ftr_ft='%s'"
+                % (
+                    os.path.basename(fpath),
+                    meta["header_tool_colors"],
+                    meta["header_extruder_colors"],
+                    meta["footer_extruder_colour"],
+                    meta["footer_filament_colour"],
+                    meta["footer_filament_type"],
+                ),
+            )
+        return meta
+
+    def _recover_tool_colors_from_active_sd_file(self):
+        """Backward-compatible helper returning header or footer color vector string from active SD `.gcode`."""
+        meta = self._recover_slicer_metadata_from_active_sd_file()
+        return (
+            meta["header_tool_colors"]
+            or meta["header_extruder_colors"]
+            or meta["footer_filament_colour"]
+            or meta["footer_extruder_colour"]
+        )
 
     def _arm_bypass_and_restart_print(self, reason=""):
         """Arm one-shot preflight bypass for `self._preflight_blocked_filename` (or `'__manual__'`)
@@ -2057,33 +2325,82 @@ class ROME:
             required = [1]
         return sorted(required)
 
+    @staticmethod
+    def _pick_lane_token(vectors, z_idx, allow_scalar_fallback=False):
+        """Return the first non-empty token at 0-based lane `z_idx` across ordered candidate `vectors`
+        (falling back to index 0 of a 1-element scalar vector ONLY when `allow_scalar_fallback` is True)."""
+        for vec in vectors:
+            if not vec:
+                continue
+            if len(vec) > z_idx and vec[z_idx]:
+                return vec[z_idx]
+            if allow_scalar_fallback and len(vec) == 1 and vec[0]:
+                return vec[0]
+        return ""
+
     def _extract_slicer_lane_specs(self, required_feeders, param):
-        """Extract positional `(swatch, raw_color, material, temp, expected_desc)` per used feeder `1..4`."""
-        raw_tc_str = str(param.get("TOOL_COLORS", "") or "").strip().strip('"').strip("'")
-        if not raw_tc_str:
-            raw_tc_str = self._recover_tool_colors_from_active_sd_file()
-        raw_colors = [c.strip().strip('"').strip("'") for c in raw_tc_str.split(",")] if raw_tc_str else []
+        """Extract positional `(swatch, raw_color, material, temp, expected_desc)` across ALL feeders `1..tool_count`,
+        preferring non-empty `EXTRUDER_COLORS[i]`, then `TOOL_COLORS[i]`, then SD `.gcode` header `START_PRINT`
+        tokens, and falling back to SuperSlicer `.gcode` footer `; extruder_colour` / `; filament_colour` /
+        `; filament_type` / `; first_layer_temperature` comments."""
+        req_set = set(int(x) for x in (required_feeders or []))
+        p_ec_str = str(param.get("EXTRUDER_COLORS", "") or "").strip().strip('"').strip("'")
+        p_tc_str = str(param.get("TOOL_COLORS", "") or "").strip().strip('"').strip("'")
+        p_ft_str = str(param.get("FILAMENT_TYPE", "") or "").strip().strip('"').strip("'")
+        p_et_str = str(param.get("EXTRUDER_TEMP", "") or "").strip()
+        p_ot_str = str(param.get("EXTRUDER_OTHER_LAYER_TEMP", "") or "").strip()
 
-        raw_ft_str = str(param.get("FILAMENT_TYPE", "") or "").strip().strip('"').strip("'")
-        raw_types = [t.strip() for t in raw_ft_str.split(",")] if raw_ft_str else []
+        need_sd_meta = (not p_tc_str and not p_ec_str) or (not p_ft_str) or (not p_et_str and not p_ot_str)
+        sd_meta = self._recover_slicer_metadata_from_active_sd_file() if need_sd_meta else {
+            "header_extruder_colors": "",
+            "header_tool_colors": "",
+            "header_filament_type": "",
+            "header_extruder_temp": "",
+            "header_other_temp": "",
+            "footer_extruder_colour": "",
+            "footer_filament_colour": "",
+            "footer_filament_type": "",
+            "footer_first_temp": "",
+            "footer_temp": "",
+        }
 
-        raw_et_str = str(param.get("EXTRUDER_TEMP", "") or "").strip()
-        if not raw_et_str:
-            raw_et_str = str(param.get("EXTRUDER_OTHER_LAYER_TEMP", "") or "").strip()
-        raw_temps = [t.strip() for t in raw_et_str.split(",")] if raw_et_str else []
+        color_vecs = [
+            self._split_slicer_vector(p_ec_str),
+            self._split_slicer_vector(sd_meta["header_extruder_colors"]),
+            self._split_slicer_vector(p_tc_str),
+            self._split_slicer_vector(sd_meta["header_tool_colors"]),
+            self._split_slicer_vector(sd_meta["footer_extruder_colour"]),
+            self._split_slicer_vector(sd_meta["footer_filament_colour"]),
+        ]
+        type_vecs = [
+            self._split_slicer_vector(p_ft_str),
+            self._split_slicer_vector(sd_meta["header_filament_type"]),
+            self._split_slicer_vector(sd_meta["footer_filament_type"]),
+        ]
+        temp_vecs = [
+            self._split_slicer_vector(p_et_str),
+            self._split_slicer_vector(p_ot_str),
+            self._split_slicer_vector(sd_meta["header_extruder_temp"]),
+            self._split_slicer_vector(sd_meta["header_other_temp"]),
+            self._split_slicer_vector(sd_meta["footer_first_temp"]),
+            self._split_slicer_vector(sd_meta["footer_temp"]),
+        ]
 
         specs = {}
-        for f_num in required_feeders:
+        resolved_colors = []
+        for f_num in range(1, self.tool_count + 1):
             z_idx = f_num - 1
-            s_col_raw = raw_colors[z_idx] if len(raw_colors) > z_idx else (raw_colors[0] if len(raw_colors) == 1 else "")
+            is_used = f_num in req_set
+            s_col_raw = self._pick_lane_token(color_vecs, z_idx, allow_scalar_fallback=is_used)
             s_swatch = self.snap_color_to_palette(s_col_raw, emit_log=True) if s_col_raw else None
             s_rgb = self.parse_hex_rgb(s_col_raw) if s_col_raw else None
+            resolved_colors.append(s_col_raw)
 
-            s_type = raw_types[z_idx] if len(raw_types) > z_idx else (raw_types[0] if len(raw_types) == 1 else "")
+            s_type = self._pick_lane_token(type_vecs, z_idx, allow_scalar_fallback=is_used)
             s_type_clean = s_type.strip().upper()
 
             s_temp = 0.0
-            raw_t_tok = raw_temps[z_idx] if len(raw_temps) > z_idx else (raw_temps[0] if len(raw_temps) == 1 else "")
+            raw_t_tok = self._pick_lane_token(temp_vecs, z_idx, allow_scalar_fallback=is_used)
             if raw_t_tok:
                 try:
                     s_temp = float(raw_t_tok)
@@ -2107,15 +2424,81 @@ class ROME:
                 "temp": s_temp,
                 "expected_desc": " ".join(exp_parts) if exp_parts else "unspecified",
             }
-        return raw_tc_str, specs
+
+        summary_tc = ",".join(resolved_colors) if any(resolved_colors) else ""
+        return summary_tc, specs
+
+    def _sync_all_lanes_from_slicer(self, all_specs, required_feeders, origin="ROME_PREFLIGHT_CHECK"):
+        """Sync and persist (`SAVE_VARIABLE` -> `rome_spool_1..4`) slicer colors (and `FILAMENT_TYPE` when provided)
+        across ALL 4 lanes (`1..tool_count`), even when `TOOLS_USED` only uses 1 lane, without triggering
+        color-mismatch abort popups when SuperSlicer updates slot colors.
+        Preserves cross-polymer mismatch safety on active `required_feeders` when a used feeder already has a
+        conflicting polymer family manually saved on the printer."""
+        req_set = set(int(x) for x in (required_feeders or []))
+        changed_lanes = []
+        for f_num in range(1, self.tool_count + 1):
+            spec = (all_specs or {}).get(f_num) or {}
+            sw = spec.get("swatch")
+            s_mat = str(spec.get("material", "") or "").strip().upper()
+            s_tmp = float(spec.get("temp", 0.0) or 0.0)
+            if sw is None and not s_mat:
+                continue
+
+            prev_tag = self.get_spool_tag(f_num)
+            cur = dict(prev_tag or {"color_hex": "", "color_name": "", "material": "", "temp": 0})
+
+            if sw is not None:
+                cur["color_hex"] = sw["hex"]
+                cur["color_name"] = sw["name"]
+
+            if s_mat:
+                saved_mat = str(cur.get("material", "") or "").strip().upper()
+                same_family = False
+                if saved_mat:
+                    saved_fam = self._normalize_polymer_family(saved_mat)
+                    slicer_fam = self._normalize_polymer_family(s_mat)
+                    same_family = bool(
+                        saved_fam == slicer_fam or (saved_fam == "PC_PA" and slicer_fam in ("PC", "PA"))
+                    )
+                saved_temp = int(cur.get("temp", 0) or 0)
+                resolved_t = (
+                    int(round(s_tmp))
+                    if s_tmp >= 170.0
+                    else self._default_temp_for_material(s_mat)
+                )
+                temp_close = (saved_temp < 170) or (s_tmp <= 0.0) or (abs(float(saved_temp) - s_tmp) < 25.0)
+                if (not saved_mat) or (f_num not in req_set) or (same_family and temp_close):
+                    cur["material"] = s_mat
+                    cur["temp"] = resolved_t
+
+            norm_new = self._normalize_spool_record(cur)
+            if norm_new != prev_tag:
+                self._persist_spool_tag(f_num, norm_new, refresh_ui=False)
+                changed_lanes.append("F%d=[%s]" % (f_num, self._format_spool_inline(f_num)))
+
+        self.refresh_ui_tool_status(reason="slicer_sync:" + str(origin), force=True)
+        lane_state = ", ".join(
+            "F%d(T%d)=[%s]" % (i, i - 1, self._format_spool_inline(i))
+            for i in range(1, self.tool_count + 1)
+        )
+        self._dbg_spool(
+            14,
+            "Synced 4-lane slicer metadata (%s, changed=%d): %s"
+            % (origin, len(changed_lanes), lane_state),
+        )
+        if changed_lanes:
+            self.gcode.respond_info(
+                "ROME SPOOL SYNC (%s): Updated %s." % (origin, ", ".join(changed_lanes))
+            )
 
     def cmd_ROME_PREFLIGHT_CHECK(self, param):
-        """G-code `ROME_PREFLIGHT_CHECK`: Printer-Master preflight gate invoked at the start of `_USER_START_PRINT`
+        """G-code `ROME_PREFLIGHT_CHECK`: Preflight gate invoked at the start of `_USER_START_PRINT`
         BEFORE homing, bed heating, or chamber soaking.
-        - Evaluates ONLY used feeders (`TOOLS_USED` or `INITIAL_TOOL`), leaving unused feeders untouched.
-        - Auto-adopts slicer color/material on untagged used feeders when `auto_adopt_untagged == 1`.
-        - Checks used feeders for: (a) missing filament, (b) color mismatch vs `TOOL_COLORS`, and
-          (c) polymer or temperature (`>= 25 C`) mismatch vs `FILAMENT_TYPE` / `EXTRUDER_TEMP`.
+        - When `sync_all_slicer_colors == 1` (default): syncs & persists (`rome_spool_1..4`) slicer colors
+          (from `EXTRUDER_COLORS`, `TOOL_COLORS`, or active `.gcode` footer `; extruder_colour` / `; filament_colour`)
+          and `FILAMENT_TYPE` across ALL 4 lanes (`1..4`) without color-mismatch abort popups, while restricting
+          physical `filament_detected == True` checks strictly to `TOOLS_USED` (or `INITIAL_TOOL`).
+        - When `sync_all_slicer_colors == 0`: enforces strict Printer-Master color & material checks on `TOOLS_USED`.
         - On failure (without armed one-shot bypass for `print_stats.filename`), resets `START_PRINT.is_printing_gcode = False`,
           opens an interactive resolution modal, and aborts cleanly via `command_error` (zero `PAUSE_BASE` deadlock)."""
         required = self._parse_preflight_required_feeders(param)
@@ -2136,14 +2519,19 @@ class ROME:
 
         self._dbg_preflight(
             39,
-            "Preflight checked required feeders=%s | filename='%s' | TOOL_COLORS='%s' | FILAMENT_TYPE='%s'"
-            % (required, cur_filename, raw_tc_str, str(param.get("FILAMENT_TYPE", "") or "")),
+            "Preflight checked required feeders=%s | filename='%s' | sync_all=%d | colors='%s' | FILAMENT_TYPE='%s'"
+            % (required, cur_filename, self.sync_all_slicer_colors, raw_tc_str, str(param.get("FILAMENT_TYPE", "") or "")),
         )
         self._dbg_spool_preflight(
             8,
-            "ROME_PREFLIGHT_CHECK started: filename='%s' | used_feeders=%s | TOOL_COLORS='%s' | FILAMENT_TYPE='%s'"
-            % (cur_filename, required, raw_tc_str, str(param.get("FILAMENT_TYPE", "") or "")),
+            "ROME_PREFLIGHT_CHECK started: filename='%s' | used_feeders=%s | sync_all=%d | colors='%s' | FILAMENT_TYPE='%s'"
+            % (cur_filename, required, self.sync_all_slicer_colors, raw_tc_str, str(param.get("FILAMENT_TYPE", "") or "")),
         )
+
+        # 0. Sync all 4 slicer filament colors (and non-conflicting types) across T0..T3 when `sync_all_slicer_colors == 1`
+        if self.sync_all_slicer_colors == 1:
+            self._sync_all_lanes_from_slicer(specs, required, origin="ROME_PREFLIGHT_CHECK")
+            self._synced_slicer_colors_this_start = True
 
         # 1. Check armed one-shot preflight bypass for this exact filename (still verify sensors are not empty!)
         bypass_target = cur_filename if cur_filename else "__manual__"
@@ -2171,7 +2559,7 @@ class ROME:
             # Keep bypass clean if filament ran out before restart
             self._preflight_bypass_filename = None
 
-        # 2. Auto-adopt untagged used feeders when `auto_adopt_untagged == 1`
+        # 2. Auto-adopt untagged used feeders when `auto_adopt_untagged == 1` (relevant when `sync_all_slicer_colors == 0`)
         for f_num in required:
             tag = self.get_spool_tag(f_num)
             spec = specs.get(f_num, {})
@@ -2202,7 +2590,8 @@ class ROME:
                         % (f_num, f_num - 1, self._format_spool_inline(f_num))
                     )
 
-        # 3. Check every used feeder for color mismatch and material / temperature (>= 25 C) mismatch
+        # 3. Check every used feeder for color mismatch (only when sync_all_slicer_colors == 0)
+        #    and polymer / temperature (>= 25 C) mismatch
         mismatches = []
         for f_num in required:
             tag = self.get_spool_tag(f_num)
@@ -2212,19 +2601,20 @@ class ROME:
             spec = specs.get(f_num, {})
             reasons = []
 
-            # (b) Color mismatch check (when TOOL_COLORS[i] is non-empty and feeder has a saved color_hex)
-            saved_hex = str(tag.get("color_hex", "") or "").strip().lower()
-            s_sw = spec.get("swatch")
-            s_rgb = spec.get("rgb")
-            if saved_hex and s_sw is not None and s_rgb is not None:
-                saved_sw = SPOOL_SWATCH_BY_HEX.get(saved_hex)
-                saved_rgb = saved_sw["rgb"] if saved_sw else self.parse_hex_rgb(saved_hex)
-                rgb_dist = self.perceptual_rgb_distance(s_rgb, saved_rgb) if saved_rgb else 999.0
-                if s_sw["hex"] != saved_hex and rgb_dist > PREFLIGHT_COLOR_RGB_TOLERANCE:
-                    reasons.append(
-                        "color saved %s (#%s) vs slicer %s (%s, dist %.0f)"
-                        % (tag.get("color_name") or saved_hex, saved_hex, s_sw["name"], spec.get("raw_color"), rgb_dist)
-                    )
+            # (b) Color mismatch check (strict Printer-Master mode only: sync_all_slicer_colors == 0)
+            if self.sync_all_slicer_colors == 0:
+                saved_hex = str(tag.get("color_hex", "") or "").strip().lower()
+                s_sw = spec.get("swatch")
+                s_rgb = spec.get("rgb")
+                if saved_hex and s_sw is not None and s_rgb is not None:
+                    saved_sw = SPOOL_SWATCH_BY_HEX.get(saved_hex)
+                    saved_rgb = saved_sw["rgb"] if saved_sw else self.parse_hex_rgb(saved_hex)
+                    rgb_dist = self.perceptual_rgb_distance(s_rgb, saved_rgb) if saved_rgb else 999.0
+                    if s_sw["hex"] != saved_hex and rgb_dist > PREFLIGHT_COLOR_RGB_TOLERANCE:
+                        reasons.append(
+                            "color saved %s (#%s) vs slicer %s (%s, dist %.0f)"
+                            % (tag.get("color_name") or saved_hex, saved_hex, s_sw["name"], spec.get("raw_color"), rgb_dist)
+                        )
 
             # (c) Material or temperature (>= 25 C) mismatch check
             saved_mat = str(tag.get("material", "") or "").strip().upper()
@@ -2324,11 +2714,12 @@ class ROME:
             for i in range(1, self.tool_count + 1)
         )
         self.gcode.respond_info(
-            "ROME_PREFLIGHT_STATUS: blocked=%s | filename='%s' | bypass_armed=%s | required=%s | empty=%s | mismatches=%d | debug_preflight=%s | spools=[%s]"
+            "ROME_PREFLIGHT_STATUS: blocked=%s | filename='%s' | bypass_armed=%s | sync_all_slicer_colors=%d | required=%s | empty=%s | mismatches=%d | debug_preflight=%s | spools=[%s]"
             % (
                 self._preflight_paused,
                 self._preflight_blocked_filename,
                 self._preflight_bypass_filename,
+                self.sync_all_slicer_colors,
                 self._preflight_required_feeders,
                 self._preflight_empty_feeders,
                 len(self._preflight_mismatches),
@@ -2405,6 +2796,7 @@ class ROME:
             "preflight_bypass_filename": self._preflight_bypass_filename,
             "auto_prompt_on_insert": int(self.auto_prompt_on_insert),
             "auto_adopt_untagged": int(self.auto_adopt_untagged),
+            "sync_all_slicer_colors": int(self.sync_all_slicer_colors),
             "spools": {
                 "feeder_%d" % (idx,): (dict(self.spools[idx]) if self.spools.get(idx) else None)
                 for idx in range(1, self.tool_count + 1)
@@ -2839,6 +3231,8 @@ class ROME:
 
     def execute_heater_timeout(self, eventtime):
         """Reactor callback turning off the hotend heater if the printer remains paused past heater_timeout."""
+        if self.printer.is_shutdown():
+            return self.reactor.NEVER
         if self.Paused:
             self.heater_timed_out = True
             self.report_error(
@@ -3068,7 +3462,12 @@ class ROME:
         """Per-print initialization hook called from RatOS _USER_START_PRINT without running G28.
         If armed by a preceding ROME_START_PRINT, consumes the one-shot latch and preserves mode,
         cooling-tube, and WIPE_TOWER_* settings unless explicitly passed again on START_PRINT.
-        Otherwise performs a clean per-print state reset (while preserving UI infinite_spool)."""
+        Otherwise performs a clean per-print state reset (while preserving UI infinite_spool).
+        Also syncs all 4 slicer filament colors when `sync_all_slicer_colors == 1` if `ROME_PREFLIGHT_CHECK`
+        was not already executed in `_USER_START_PRINT`."""
+        already_synced = self._synced_slicer_colors_this_start
+        self._synced_slicer_colors_this_start = False
+
         if self._armed_by_rome_start_print:
             self._armed_by_rome_start_print = False
             if DEBUG_STATE:
@@ -3080,6 +3479,11 @@ class ROME:
         else:
             self.reset_print_state(cancel=False, reset_infinite_spool=False, origin="ROME_INIT_PRINT")
             self.configure_wipe_tower_from_params(param, allow_short_aliases=False, preserve_existing=False)
+
+        if self.sync_all_slicer_colors == 1 and not already_synced:
+            required = self._parse_preflight_required_feeders(param)
+            _, all_specs = self._extract_slicer_lane_specs(required, param)
+            self._sync_all_lanes_from_slicer(all_specs, required, origin="ROME_INIT_PRINT")
 
     def cmd_ROME_CANCEL_PRINT(self, param):
         """Explicit G-code command to reset ROME state after print cancellation."""
@@ -3324,6 +3728,8 @@ class ROME:
         self.gcode.run_script_from_command('M400')
 
         for _ in range(MAX_Y_SENSOR_CLEAR_STEPS):
+            if self.printer.is_shutdown():
+                return False
             if not self.y_filament_sensor_triggered() and not self.toolhead_filament_sensor_triggered():
                 return True
             self.gcode.run_script_from_command('G92 E0')
@@ -3546,7 +3952,7 @@ class ROME:
             if not self.unload_tool(-1, False):
                 self.report_error("can_home: Standard unload failed; attempting bounded %d mm recovery retract." % (MAX_CAN_HOME_CLEAR_STEPS,))
                 for _ in range(MAX_CAN_HOME_CLEAR_STEPS):
-                    if not self.toolhead_filament_sensor_triggered():
+                    if self.printer.is_shutdown() or not self.toolhead_filament_sensor_triggered():
                         break
                     self.gcode.run_script_from_command('G92 E0')
                     self.gcode.run_script_from_command('G0 E-1 F600')
@@ -4015,6 +4421,8 @@ class ROME:
         self.gcode.run_script_from_command('M400')
 
         for _ in range(MAX_MANUAL_UNLOAD_STEPS):
+            if self.printer.is_shutdown():
+                return False
             if not self.toolhead_filament_sensor_triggered():
                 return True
             self.gcode.run_script_from_command('G92 E0')
@@ -4250,6 +4658,8 @@ class ROME:
         max_step_count = 250
         if not self.toolhead_filament_sensor_triggered():
             for i in range(max_step_count):
+                if self.printer.is_shutdown():
+                    return False
                 self.gcode.run_script_from_command('G92 E0')
                 self.gcode.run_script_from_command('G0 E' + str(step_distance) + ' F' + str(self.filament_homing_speed_mms * 60))
                 self.gcode.run_script_from_command('M400')
@@ -4393,6 +4803,8 @@ class ROME:
             return False
 
         # park filament
+        self._install_adaptive_heat_soak_fork_guard()
+
         if self.rome_setup == 1:
             if not is_cached:
                 if not self.park_filament():
@@ -4422,6 +4834,8 @@ class ROME:
             return False
 
         # park filament
+        self._install_adaptive_heat_soak_fork_guard()
+
         if self.rome_setup == 1:
             if not self.park_filament():
                 return False

@@ -43,6 +43,7 @@ class SaveGuard:
 
         self.countdown_seconds = config.getint("countdown_seconds", 60, minval=5, maxval=600)
         self.thermal_poll_seconds = config.getfloat("thermal_poll_seconds", 15.0, minval=1.0, maxval=120.0)
+        self.max_thermal_wait_seconds = config.getfloat("max_thermal_wait_seconds", 7200.0, minval=60.0, maxval=43200.0)
         self.countdown_tick_seconds = config.getfloat("countdown_tick_seconds", 5.0, minval=1.0, maxval=30.0)
         self.max_safe_extruder_temp = config.getfloat("max_safe_extruder_temp", 50.0, minval=30.0, maxval=100.0)
         self.max_safe_bed_temp = config.getfloat("max_safe_bed_temp", 45.0, minval=25.0, maxval=90.0)
@@ -65,6 +66,7 @@ class SaveGuard:
         # Reactor timer handles (never pause inside timer callbacks)
         self._defer_eval_timer = None
         self._thermal_wait_timer = None
+        self._thermal_wait_started_at = 0.0
         self._thermal_wait_mode = "auto"  # 'auto' (leads to 60s countdown) or 'manual' (leads directly to SAVE_CONFIG)
         self._countdown_timer = None
         self._countdown_deadline = 0.0
@@ -994,6 +996,7 @@ class SaveGuard:
         self._cancel_timer_attr("_thermal_wait_timer")
         self._cancel_timer_attr("_countdown_timer")
         self._thermal_wait_mode = str(mode)
+        self._thermal_wait_started_at = self.reactor.monotonic()
         self.state = "thermal_wait"
 
         _, ext_temp, _ = self._read_heater_temp_and_target("extruder")
@@ -1035,6 +1038,15 @@ class SaveGuard:
         if not meaningful:
             self._thermal_wait_timer = None
             self.state = "idle"
+            return self.reactor.NEVER
+
+        wait_elapsed = max(0.0, eventtime - float(self._thermal_wait_started_at or eventtime))
+        if wait_elapsed >= float(self.max_thermal_wait_seconds):
+            self._thermal_wait_timer = None
+            self.auto_save_armed = False
+            timeout_reason = "thermal wait exceeded %.0fs upper bound" % (self.max_thermal_wait_seconds,)
+            self._dbg(10, "Thermal wait timed out (%s); falling back to manual reminder." % (timeout_reason,))
+            self._present_manual_reminder(meaningful, blocked_reasons=[timeout_reason], snap=None, from_command=False)
             return self.reactor.NEVER
 
         if self._thermal_wait_mode == "manual":
